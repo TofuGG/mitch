@@ -7,9 +7,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.PendingIntentCompat
 import androidx.core.net.toUri
+import androidx.preference.PreferenceManager
 import garden.appl.mitch.ErrorReportBroadcastReceiver
 import garden.appl.mitch.ItchWebsiteUtils
 import garden.appl.mitch.Mitch
+import garden.appl.mitch.PREF_DOWNLOAD_METHOD
 import garden.appl.mitch.NOTIFICATION_CHANNEL_ID_INSTALLING
 import garden.appl.mitch.NOTIFICATION_TAG_UPDATE_CHECK
 import tofu.gg.mitchy.R
@@ -245,6 +247,27 @@ object GameDownloader {
     ) {
         if (pendingInstall.internalId != 0)
             throw IllegalArgumentException("Pending installation already has internalId!")
+
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val downloadMethod = prefs.getString(PREF_DOWNLOAD_METHOD, "internal")
+
+        if (downloadMethod == "external") {
+            Log.d(LOGGING_TAG, "External download method selected, launching external app")
+            val launched = try {
+                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            } catch (e: Exception) {
+                // No app can open the link: fall back to the built-in downloader instead
+                // of crashing the update/download request.
+                Log.w(LOGGING_TAG, "Could not launch external app, using internal downloader", e)
+                false
+            }
+            if (launched)
+                return
+        }
 
         Log.d(LOGGING_TAG, "Downloading, pending install: $pendingInstall")
 

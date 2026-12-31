@@ -164,10 +164,9 @@ object Installations {
             return
 
         if (status == PackageInstaller.STATUS_SUCCESS && packageName == null) {
-            if (install.packageName != null)
-                packageName = install.packageName
-            else
-                packageName = tryGetPackageName(context, apk!!.path)!!
+            // apk is null for streamed installs, so never force-unwrap it here.
+            packageName = install.packageName
+                ?: apk?.let { tryGetPackageName(context, it.path) }
         }
 
         // On a signature conflict the PackageInstaller callback does not report the target

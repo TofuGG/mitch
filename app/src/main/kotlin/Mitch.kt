@@ -137,6 +137,7 @@ const val PREF_TEXT_GAME_FILL = "mitch.text_game_fill"
 // declared on the itch.io embed URL, which is missing for many games and leaves
 // landscape-designed games letterboxed small inside a portrait player.
 const val PREF_WEB_GAME_ORIENTATION = "mitch.web_game_orientation"
+const val PREF_DOWNLOAD_METHOD = "mitch.download_method"
 object PrefWebGameOrientation {
     const val GAME = "game"
     const val PORTRAIT = "portrait"

@@ -39,8 +39,12 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
 
     private lateinit var browseFragment: BrowseFragment
     private lateinit var currentFragmentTag: String
+    private lateinit var backCallback: OnBackPressedCallback
 
     private var bottomNavHidden = false
+
+    private var lastBackPressTime = 0L
+    private val DOUBLE_BACK_EXIT_MS = 2000L
 
     // Uptime millis of the last auto-hide/show flip; used to debounce flips caused by
     // noisy scroll deltas (see BOTTOM_NAV_TOGGLE_COOLDOWN).
@@ -102,28 +106,37 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
             updateContentBottomInset()
         }
 
-        // Handle back through the dispatcher instead of overriding onBackPressed(), so
-        // the system predictive back animation works. The Browse tab intercepts back to
-        // navigate its WebView history first; anything it doesn't handle (or a different
-        // tab) falls through to the default back behavior (finish / fragment back stack).
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        backCallback = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                // `browseFragment` is assigned after this callback is registered; guard
-                // against a back press arriving on a slow first frame.
-                val browseHandled = ::browseFragment.isInitialized
-                    && browseFragment.isVisible
-                    && !browseFragment.onBackPressed()
-                if (browseHandled)
+                if (::browseFragment.isInitialized && browseFragment.isVisible) {
+                    val browseHandled = !browseFragment.onBackPressed()
+                    if (browseHandled) return
+
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressTime < DOUBLE_BACK_EXIT_MS) {
+                        finish()
+                    } else {
+                        lastBackPressTime = now
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "Press back again to exit",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
                     return
-                // Delegate to the default back behavior (finish / fragment back stack).
+                }
+
+                if (::browseFragment.isInitialized) {
+                    setActiveFragment(BROWSE_FRAGMENT_TAG)
+                    return
+                }
+
                 isEnabled = false
                 onBackPressedDispatcher.onBackPressed()
-                // Re-enable so future back presses still route through the Browse tab;
-                // the re-dispatch above either finished the activity or popped a
-                // back-stack entry, and the callback must stay usable either way.
                 isEnabled = true
             }
-        })
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
         supportActionBar!!.hide()
 
 
@@ -155,7 +168,7 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
         if (currentFragmentTag == UPDATES_FRAGMENT_TAG && 
                 supportFragmentManager.findFragmentByTag(UPDATES_FRAGMENT_TAG) == null) {
             supportFragmentManager.beginTransaction().apply {
-                add(R.id.fragmentContainer, SettingsFragment(), SETTINGS_FRAGMENT_TAG)
+                add(R.id.fragmentContainer, UpdatesFragment(), UPDATES_FRAGMENT_TAG)
                 commit()
             }
         }
@@ -189,7 +202,7 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
             val fragmentChanged = setActiveFragment(getFragmentTag(item.itemId), false)
 
             if (!fragmentChanged && currentFragmentTag == BROWSE_FRAGMENT_TAG)
-                browseFragment.loadUrl(ItchWebsiteUtils.getMainBrowsePage(this))
+                browseFragment.loadStartPageAndResetHistory()
 
             return@setOnNavigationItemSelectedListener fragmentChanged
         }
@@ -198,7 +211,10 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
     override fun onStart() {
         super.onStart()
 
-        if (intent.action == Intent.ACTION_VIEW &&
+        val sharedUrl = extractSharedUrl(intent)
+        if (sharedUrl != null) {
+            browseUrl(sharedUrl)
+        } else if (intent.action == Intent.ACTION_VIEW &&
                 intent.data?.let { ItchWebsiteUtils.isItchWebPage(it) } == true) {
             browseUrl(intent.data.toString())
         } else if (intent.getBooleanExtra(EXTRA_SHOULD_OPEN_LIBRARY, false)) {
@@ -218,10 +234,22 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // Tapping a download progress notification lands here when the activity is already
-        // running (e.g. the app was sent to the background during the download); open Library.
-        if (intent.getBooleanExtra(EXTRA_SHOULD_OPEN_LIBRARY, false))
+
+        val sharedUrl = extractSharedUrl(intent)
+        if (sharedUrl != null) {
+            browseUrl(sharedUrl)
+        } else if (intent.getBooleanExtra(EXTRA_SHOULD_OPEN_LIBRARY, false)) {
             setActiveFragment(LIBRARY_FRAGMENT_TAG)
+        }
+    }
+
+    private fun extractSharedUrl(intent: Intent): String? {
+        if (intent.action != Intent.ACTION_SEND) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+        val urlPattern = Regex("""https?://[^\s]+itch\.io[^\s]*""")
+        return urlPattern.find(text)?.value ?: text.takeIf {
+            it.startsWith("http://") || it.startsWith("https://")
+        }
     }
 
     override fun onResume() {

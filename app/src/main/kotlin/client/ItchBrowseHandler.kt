@@ -1,5 +1,6 @@
 package garden.appl.mitch.client
 
+import android.content.Intent
 import android.util.Log
 import android.widget.Toast
 import androidx.annotation.StringRes
@@ -9,6 +10,7 @@ import androidx.core.net.toUri
 import androidx.preference.PreferenceManager
 import garden.appl.mitch.ItchWebsiteUtils
 import garden.appl.mitch.Mitch
+import garden.appl.mitch.PREF_DOWNLOAD_METHOD
 import garden.appl.mitch.PREF_LANG_SITE_LOCALE
 import garden.appl.mitch.PREF_WARN_WRONG_OS
 import garden.appl.mitch.Utils
@@ -268,6 +270,28 @@ class ItchBrowseHandler(private val context: MitchActivity, private val scope: C
         currentDownloadContentLength = null
 
         val fileName = Utils.guessFileName(url, contentDisposition, mimeType)
+
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val downloadMethod = prefs.getString(PREF_DOWNLOAD_METHOD, "internal")
+
+        if (downloadMethod == "external") {
+            val launched = withContext(Dispatchers.Main) {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, url.toUri())
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    true
+                } catch (e: Exception) {
+                    // No app can open the link: fall back to the built-in downloader instead
+                    // of failing the download silently.
+                    Log.w(LOGGING_TAG, "Could not launch external app, using internal downloader", e)
+                    false
+                }
+            }
+            if (launched)
+                return
+        }
+
         scope.launch(Dispatchers.Main) {
             context.requestNotificationPermission(
                 scope,

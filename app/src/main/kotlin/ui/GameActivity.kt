@@ -750,9 +750,19 @@ class GameActivity : MitchActivity(), CoroutineScope by MainScope() {
         private var outputFile: File? = null
         @Volatile
         private var output: OutputStream? = null
+        @Volatile
+        private var writeFailed: Boolean = false
+
+        private fun showDownloadError() {
+            activity.runOnUiThread {
+                Toast.makeText(activity, R.string.notification_download_unknown_error,
+                    Toast.LENGTH_LONG).show()
+            }
+        }
 
         fun startBlobDownload(nonce: String, fileName: String) {
             currentNonce = nonce
+            writeFailed = false
             try {
                 val tempDir = File(activity.cacheDir, "blob_downloads")
                     .resolve(System.nanoTime().toString()).apply { mkdirs() }
@@ -762,6 +772,9 @@ class GameActivity : MitchActivity(), CoroutineScope by MainScope() {
             } catch (e: Exception) {
                 Log.e(LOGGING_TAG, "Could not open blob download file", e)
                 currentNonce = null
+                outputFile = null
+                output = null
+                showDownloadError()
             }
         }
 
@@ -782,6 +795,7 @@ class GameActivity : MitchActivity(), CoroutineScope by MainScope() {
                 output.write(Base64.decode(base64Chunk, Base64.DEFAULT))
             } catch (e: Exception) {
                 Log.e(LOGGING_TAG, "Failed to write blob chunk", e)
+                writeFailed = true
             }
         }
 
@@ -790,14 +804,22 @@ class GameActivity : MitchActivity(), CoroutineScope by MainScope() {
         fun onBlobEnd(nonce: String) {
             if (nonce != currentNonce)
                 return
-            val file = outputFile ?: return
+            val file = outputFile
             currentNonce = null
             outputFile = null
             try {
                 output?.close()
-                output = null
             } catch (e: Exception) {
                 Log.e(LOGGING_TAG, "Failed to close blob download file", e)
+                writeFailed = true
+            }
+            output = null
+            // Do not report success for a file that was never created or lost data: the
+            // user would get a broken "Download complete" notification for an empty file.
+            if (file == null || writeFailed || !file.isFile) {
+                file?.parentFile?.deleteRecursively()
+                showDownloadError()
+                return
             }
             activity.launch {
                 DownloadFileListener().onCompleted(
@@ -813,24 +835,27 @@ class GameActivity : MitchActivity(), CoroutineScope by MainScope() {
             if (nonce != currentNonce)
                 return
             currentNonce = null
+            val file = outputFile
             outputFile = null
             try {
                 output?.close()
             } catch (_: Exception) {
             }
             output = null
-            Toast.makeText(activity, R.string.notification_download_unknown_error, Toast.LENGTH_LONG)
-                .show()
+            file?.parentFile?.deleteRecursively()
+            showDownloadError()
         }
 
         fun cancel() {
             currentNonce = null
+            val file = outputFile
             outputFile = null
             try {
                 output?.close()
             } catch (_: Exception) {
             }
             output = null
+            file?.parentFile?.deleteRecursively()
         }
     }
 

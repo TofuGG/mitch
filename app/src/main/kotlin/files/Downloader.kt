@@ -164,17 +164,18 @@ object Downloader {
             DownloadType.INSTALL_MISC
         Log.d(LOGGING_TAG, "Download type: $downloadType")
         val listener = getListener(downloadType)
+        var outputStream: OutputStream? = null
 
         try {
             Log.d(LOGGING_TAG, "content length: $contentLength")
             if (downloadDir != null) {
                 File("${downloadDir}/").mkdirs()
 
-                if (StatFs(downloadDir).availableBytes <= contentLength)
+                if (contentLength > 0 && StatFs(downloadDir).availableBytes <= contentLength)
                     throw SessionInstaller.NotEnoughSpaceException()
             }
 
-            val outputStream = if (downloadDir != null) {
+            outputStream = if (downloadDir != null) {
                 val file = File(downloadDir, fileName)
 
                 FileOutputStream(file, false)
@@ -190,7 +191,9 @@ object Downloader {
 
             if (DataURL.isValid(url)) {
                 listener.onProgress(context, fileName, downloadOrInstallId, null)
-                Utils.cancellableCopy(DataURL(url).toInputStream(), outputStream)
+                outputStream.use { output ->
+                    Utils.cancellableCopy(DataURL(url).toInputStream(), output)
+                }
                 listener.onCompleted(context, fileName, uploadId, downloadOrInstallId, downloadType)
 
                 return
@@ -220,10 +223,22 @@ object Downloader {
             }
 
             response.use { response ->
+                // A failed request (403/404/429/5xx, expired download link, ...) must not be
+                // saved as if it were the file: its HTML error page would be written to disk,
+                // installed, or moved to Downloads as a "successful" download.
+                if (!response.isSuccessful)
+                    throw IOException("Server returned HTTP ${response.code}")
+
+                val expectedLength = if (contentLength > 0)
+                    contentLength
+                else
+                    response.body.contentLength()
+
                 listener.onProgress(context, fileName, downloadOrInstallId, null)
 
                 outputStream.use { output ->
-                    download(context, response, output, fileName, downloadOrInstallId, listener)
+                    download(context, response, output, fileName, downloadOrInstallId, listener,
+                        contentLength)
                 }
 
                 // Verify the file wasn't truncated or corrupted while downloading.
@@ -233,9 +248,9 @@ object Downloader {
                     val file = File(downloadDir, fileName)
                     if (downloadType == DownloadType.INSTALL_APK
                         || downloadType == DownloadType.INSTALL_MISC) {
-                        if (contentLength > 0 && file.length() != contentLength)
+                        if (expectedLength > 0 && file.length() != expectedLength)
                             throw IOException(
-                                "Download incomplete: got ${file.length()} of $contentLength bytes")
+                                "Download incomplete: got ${file.length()} of $expectedLength bytes")
                         if (downloadType == DownloadType.INSTALL_APK && !Utils.isValidZip(file))
                             throw IOException("Downloaded file is not a valid APK")
                         if (downloadType == DownloadType.INSTALL_MISC && fileName.endsWith(".zip")
@@ -260,8 +275,10 @@ object Downloader {
             }
         } catch (_: CancellationException) {
             // The user cancelled: DownloadService cancelled this download's job.
+            closeQuietly(outputStream)
             listener.onCancel(context, downloadOrInstallId)
         } catch (e: Exception) {
+            closeQuietly(outputStream)
             Log.e(LOGGING_TAG, "Caught while downloading", e)
             val errorName = when (e) {
                 is SessionInstaller.NotEnoughSpaceException ->
@@ -279,25 +296,41 @@ object Downloader {
         }
     }
 
+    private fun closeQuietly(stream: OutputStream?) {
+        try {
+            stream?.close()
+        } catch (_: Exception) {
+        }
+    }
+
     private suspend fun download(
         context: Context, response: Response, outputStream: OutputStream, fileName: String,
-        downloadId: Long, listener: DownloadFileListener
+        downloadId: Long, listener: DownloadFileListener, fallbackContentLength: Long
     ) = withContext(Dispatchers.IO) {
-        val totalBytes = response.body.contentLength()
-        var progressPercent: Long = 0
-
         val body = response.body
+        // Progress needs a total size. Prefer the size from this response, but fall back to
+        // the size sent with the request when the server streams the file chunked, without
+        // a Content-Length header. Without a known total, the notification stays indeterminate.
+        val bodyLength = body.contentLength()
+        val totalBytes = when {
+            bodyLength > 0 -> bodyLength
+            fallbackContentLength > 0 -> fallbackContentLength
+            else -> -1
+        }
+        var progressPercent: Long = -1
 
         // No extra BufferedInputStream: Utils.cancellableCopy already reads through its own
         // 1 MB buffer, so a second (8 KB) buffering layer would only waste memory.
         body.byteStream().use { inputStream ->
             Utils.cancellableCopy(inputStream, outputStream) { bytesRead ->
-                val currentProgress: Long =
-                    if (totalBytes > 0) 100 * bytesRead / totalBytes else 0
-                if (currentProgress != progressPercent) {
-                    listener.onProgress(context,
-                            fileName, downloadId, currentProgress.toInt())
-                    progressPercent = currentProgress
+                if (totalBytes > 0) {
+                    val currentProgress: Long =
+                        (100 * bytesRead / totalBytes).coerceIn(0, 100)
+                    if (currentProgress != progressPercent) {
+                        listener.onProgress(context,
+                                fileName, downloadId, currentProgress.toInt())
+                        progressPercent = currentProgress
+                    }
                 }
             }
         }

@@ -233,6 +233,13 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             }
         }
 
+        // Pull down at the top of the page to reload it. The WebView scrolls itself, so only
+        // start a refresh when it is really at the very top.
+        binding.swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
+        binding.swipeRefresh.setOnRefreshListener {
+            webView.reload()
+        }
+
         // Auto-hide the bottom navigation while scrolling the page down, unless the user enabled
         // "keep the bottom navigation bar always visible". Skip while a page is loading or its
         // scroll position is being restored, which produce big programmatic scroll jumps.
@@ -371,7 +378,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
                     val adapter = ArrayAdapter(requireContext(),
                         android.R.layout.simple_list_item_multiple_choice, choices)
                     val newExclusionFilter = genresExclusionFilter?.toMutableSet()
-                        ?: return@setOnActionSelectedListener false
+                        ?: mutableSetOf()
 
                     val listView = ListView(context).apply {
                         choiceMode = ListView.CHOICE_MODE_MULTIPLE
@@ -623,6 +630,15 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
 
     fun loadUrl(url: String) {
         webView.loadUrl(url)
+    }
+
+    /**
+     * Loads the Browse start page and clears the WebView history, so Back exits the app
+     * instead of returning to the page (e.g. a profile) the user came from.
+     */
+    fun loadStartPageAndResetHistory() {
+        pendingHistoryClear = true
+        loadUrl(ItchWebsiteUtils.getMainBrowsePage(requireContext()))
     }
 
     /**
@@ -914,11 +930,19 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
 //        Log.d(LOGGING_TAG, "game theme button color: $gameThemeButtonColor")
 //        Log.d(LOGGING_TAG, "game theme button fg color: $gameThemeButtonFgColor")
 
-        val accentColor = gameThemeButtonColor ?: defaultAccentColor
-        val accentFgColor = gameThemeButtonFgColor ?: defaultWhiteColor
-
         val bgColor = gameThemeBgColor ?: defaultBgColor
         val fgColor = if (gameThemeBgColor == null) defaultFgColor else defaultWhiteColor
+
+        // Some game palettes pick a button color almost identical to the page background.
+        // The accent also colors the Browse tab, the floating speed-dial button and the
+        // loading bar, so on those pages they would blend into the themed bar. When the
+        // contrast is too low, use the opposite color on the color wheel instead.
+        val rawAccentColor = gameThemeButtonColor ?: defaultAccentColor
+        val accentColor = Utils.readableAccentColor(rawAccentColor, bgColor)
+        val accentFgColor = if (accentColor != rawAccentColor)
+            if (Utils.shouldUseLightForeground(accentColor)) defaultWhiteColor else defaultBlackColor
+        else
+            gameThemeButtonFgColor ?: defaultWhiteColor
 
         speedDial.mainFabClosedBackgroundColor = accentColor
         speedDial.mainFabOpenedBackgroundColor = accentColor
@@ -949,6 +973,8 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             speedDial.replaceActionItem(actionItem, newActionItem)
         }
         binding.progressBar.progressDrawable.setTint(accentColor)
+        binding.swipeRefresh.setColorSchemeColors(accentColor)
+        binding.swipeRefresh.setProgressBackgroundColorSchemeColor(bgColor)
         appBar.setBackgroundColor(bgColor)
         appBar.setTitleTextColor(fgColor)
         appBar.overflowIcon?.setTint(fgColor)
@@ -997,7 +1023,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
                 .create()
             )
         }
-        if (prefs.getBoolean(PREF_SCROLL_TO_TOP_ENABLED, true)) {
+        if (prefs.getBoolean(PREF_SCROLL_TO_TOP_ENABLED, false)) {
             speedDial.addActionItem(SpeedDialActionItem.Builder(
                 R.id.browser_scroll_to_top, R.drawable.ic_baseline_keyboard_arrow_up_24)
                 .setLabel(R.string.browser_scroll_to_top)
@@ -1041,7 +1067,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
                 })
             }
 
-            if (prefs.getBoolean(PREF_TAG_EXCLUSION_ENABLED, true)) {
+            if (prefs.getBoolean(PREF_TAG_EXCLUSION_ENABLED, false)) {
                 val tagExcludeCount = tagsExclusionFilter?.size ?: 0
                 speedDial.addActionItem(SpeedDialActionItem.Builder(R.id.browser_filter_exclude_tags, R.drawable.ic_baseline_filter_alt_24).run {
                     if (tagExcludeCount == 0)
@@ -1318,7 +1344,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
      */
     private fun addDefaultAppBarActions(appBar: Toolbar) {
         appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 10, 10, R.string.nav_website_view).setOnMenuItemClickListener {
-            loadUrl(ItchWebsiteUtils.getMainBrowsePage(requireContext()))
+            loadStartPageAndResetHistory()
             true
         }
         appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 11, 11, R.string.nav_installed).setOnMenuItemClickListener {
@@ -1447,24 +1473,24 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
 
         webView.post {
             webView.evaluateJavascript("""
-                {
-                	const excludeFilter = $excludeString
+                (function() {
+                    const excludeFilter = $excludeString
                     const gameGrid = document.querySelector(".browse_game_grid")
                     if (!gameGrid)
                         return
 
-                	for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
-                		const genre = gameCell.querySelector(".game_genre")
+                    for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
+                        const genre = gameCell.querySelector(".game_genre")
 
-                		if (genre && excludeFilter.includes(genre.textContent)) {
-                			gameCell.setAttribute("style", "display: none")
-                			gameCell.setAttribute("data-mitch-excluded-genre", "true")
-                		} else if (gameCell.hasAttribute("data-mitch-excluded-genre")) {
-                			gameCell.removeAttribute("style")
-                			gameCell.removeAttribute("data-mitch-excluded-genre")
-                		}
+                        if (genre && excludeFilter.includes(genre.textContent)) {
+                            gameCell.setAttribute("style", "display: none")
+                            gameCell.setAttribute("data-mitch-excluded-genre", "true")
+                        } else if (gameCell.hasAttribute("data-mitch-excluded-genre")) {
+                            gameCell.removeAttribute("style")
+                            gameCell.removeAttribute("data-mitch-excluded-genre")
+                        }
                     }
-                }
+                })()
                 """.trimIndent(), null
             )
         }
@@ -1485,31 +1511,31 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
 
         webView.post {
             webView.evaluateJavascript("""
-                {
-                	const excludeFilter = $excludeString
+                (function() {
+                    const excludeFilter = $excludeString
                     const gameGrid = document.querySelector(".browse_game_grid")
                     if (!gameGrid)
                         return
 
-                	for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
-                		const tagLinks = gameCell.querySelectorAll(".game_tags a, a[data-tag]")
+                    for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
+                        const tagLinks = gameCell.querySelectorAll(".game_tags a, a[data-tag]")
                         let excluded = false
-                		for (const tagLink of tagLinks) {
+                        for (const tagLink of tagLinks) {
                             if (excludeFilter.includes(tagLink.textContent.trim())) {
                                 excluded = true
                                 break
                             }
                         }
 
-                		if (excluded) {
-                			gameCell.setAttribute("style", "display: none")
-                			gameCell.setAttribute("data-mitch-excluded-tag", "true")
-                		} else if (gameCell.hasAttribute("data-mitch-excluded-tag")) {
-                			gameCell.removeAttribute("style")
-                			gameCell.removeAttribute("data-mitch-excluded-tag")
-                		}
+                        if (excluded) {
+                            gameCell.setAttribute("style", "display: none")
+                            gameCell.setAttribute("data-mitch-excluded-tag", "true")
+                        } else if (gameCell.hasAttribute("data-mitch-excluded-tag")) {
+                            gameCell.removeAttribute("style")
+                            gameCell.removeAttribute("data-mitch-excluded-tag")
+                        }
                     }
-                }
+                })()
                 """.trimIndent(), null
             )
         }
@@ -1645,6 +1671,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             // auto-hide ignores its programmatic scroll; only then re-enable scroll handling.
             restoreScrollIfNeeded(url)
             pageLoading = false
+            _binding?.swipeRefresh?.isRefreshing = false
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {

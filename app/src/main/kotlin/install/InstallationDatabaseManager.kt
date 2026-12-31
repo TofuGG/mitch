@@ -37,30 +37,39 @@ class InstallationDatabaseManager(val context: Context)  {
                 ))
             }
             PackageInstaller.STATUS_SUCCESS -> {
-                // Refresh the recorded version from the actually installed package so
-                // that stale version strings don't cause spurious update notifications.
-                val installedVersion = packageName?.let {
-                    try {
-                        context.packageManager.getPackageInfo(it, 0).versionName
+                // The installer callback may omit the package name (e.g. some streamed
+                // installs); fall back to the name recorded while downloading. If no name is
+                // known at all, keep the game in the library as failed instead of crashing.
+                val resolvedPackageName = packageName ?: pendingInstall.packageName
+                if (resolvedPackageName == null) {
+                    db.installDao.update(pendingInstall.copy(
+                        status = Installation.STATUS_FAILURE,
+                        downloadOrInstallId = null
+                    ))
+                } else {
+                    // Refresh the recorded version from the actually installed package so
+                    // that stale version strings don't cause spurious update notifications.
+                    val installedVersion = try {
+                        context.packageManager.getPackageInfo(resolvedPackageName, 0).versionName
                     } catch (e: PackageManager.NameNotFoundException) {
                         null
                     }
+                    val newInstall = pendingInstall.copy(
+                        status = Installation.STATUS_INSTALLED,
+                        downloadOrInstallId = null,
+                        packageName = resolvedPackageName,
+                        version = installedVersion
+                    )
+                    Log.d(LOGGING_TAG, "New install: $newInstall")
+                    Installations.deleteOutdatedInstalls(context, pendingInstall)
+                    // A renamed game page or re-uploaded file must not fork the library into
+                    // duplicate entries of the same installed app: drop any other finished
+                    // installs that resolve to the same package, keeping only the new one.
+                    // (mentioned in https://itch.io/t/1952022/bug-updatelibrary-duplicates)
+                    db.installDao.deleteFinishedInstallsByPackage(resolvedPackageName)
+                    db.installDao.delete(pendingInstall)
+                    db.installDao.insert(newInstall)
                 }
-                val newInstall = pendingInstall.copy(
-                    status = Installation.STATUS_INSTALLED,
-                    downloadOrInstallId = null,
-                    packageName = packageName!!,
-                    version = installedVersion
-                )
-                Log.d(LOGGING_TAG, "New install: $newInstall")
-                Installations.deleteOutdatedInstalls(context, pendingInstall)
-                // A renamed game page or re-uploaded file must not fork the library into
-                // duplicate entries of the same installed app: drop any other finished
-                // installs that resolve to the same package, keeping only the new one.
-                // (mentioned in https://itch.io/t/1952022/bug-updatelibrary-duplicates)
-                db.installDao.deleteFinishedInstallsByPackage(packageName!!)
-                db.installDao.delete(pendingInstall)
-                db.installDao.insert(newInstall)
             }
         }
 

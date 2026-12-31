@@ -2,7 +2,9 @@
 
 **Mitchy** is an unofficial port/fork of [Mitch](https://github.com/gardenappl/mitch) by [gardenapple](https://gardenapple.itch.io/mitch), an Android client for [itch.io](https://itch.io), the indie game storefront.
 
-The app allows you to install Android games from the store and keep them updated, acting as an alternative to the Google Play Store for indie game developers and enthusiasts.
+I noticed that Mitch development had been stopped for a while, but people are still using the app every day — bug reports are still coming in at the [sr.ht issue tracker](https://lists.sr.ht/~gardenapple/mitch-bug-reports). So I thought, why not try to fix bugs and update it myself? That's how this fork started.
+
+Mitchy is an open-source Android app for browsing and installing games from itch.io — a clean, tracker-free alternative to the Play Store for indie games.
 
   * Download games from itch.io and keep them updated
   * Support for APK downloads as well as HTML5 games
@@ -11,6 +13,12 @@ The app allows you to install Android games from the store and keep them updated
   * Checks for its own updates via GitHub releases
   * Beautiful Material UI adapts to custom color schemes set by game developers
   * Full functionality of itch.io's mobile website
+  * Pull to refresh pages in the Browse tab
+  * Search itch.io, choose the Browse start page, exclude genres and tags, and use desktop mode
+  * Bottom navigation bar with Browse, My Library, Updates and Settings
+  * Tapping Browse on a profile page returns to the start page and resets the back stack
+  * Choose the built-in downloader or an external app for downloads
+  * Theme colors stay readable on game and profile pages, even when a page picks a button color close to its background
 
 The app is still in development, some features are planned but not yet implemented.
 

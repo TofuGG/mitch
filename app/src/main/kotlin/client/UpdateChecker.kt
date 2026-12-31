@@ -31,7 +31,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.net.SocketTimeoutException
 import java.util.LinkedList
 
 class UpdateChecker(private val context: Context) {
@@ -61,7 +60,7 @@ class UpdateChecker(private val context: Context) {
         }
 
         val db = AppDatabase.getDatabase(context)
-        val updateChecker = SingleUpdateChecker(db)
+        val updateChecker = SingleUpdateChecker(db, context)
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val includeSubscriptions = prefs.getBoolean(PREF_UPDATE_TRACKING_ENABLED, true)
         val installations = db.installDao.getFinishedInstallationsAndSubscriptionsSync()
@@ -111,14 +110,16 @@ class UpdateChecker(private val context: Context) {
             val downloadInfo: SingleUpdateChecker.DownloadInfo
             try {
                 downloadInfo = updateChecker.getDownloadInfo(game)
+                // getDownloadInfo reports I/O errors inside the result object instead of
+                // throwing. Treating that as a normal result used to crash the whole check on
+                // the null document/URL, so rethrow it and handle it like any other failure.
+                downloadInfo.exception?.let { throw it }
             } catch (_: CancellationException) {
-                success = false
-                break
-            } catch (_: SocketTimeoutException) {
-                success = false
-                break
+                return Result.failure()
             } catch (e: Exception) {
                 if (attempts < ATTEMPTS) {
+                    // Retry every failure, timeouts included: one slow or unreachable game must
+                    // not abort the update check for the rest of the library.
                     if (isRateLimited(e)) {
                         // itch.io rate-limited us; sleep so the limit can reset before retrying.
                         Log.w(LOGGING_TAG, "Rate limited while checking ${game.name}, backing off")
@@ -140,6 +141,8 @@ class UpdateChecker(private val context: Context) {
                 continue
             }
 
+            val updateCheckDoc = downloadInfo.updateCheckDoc
+            val downloadUrlInfo = downloadInfo.downloadUrl
             for (install in installsForGame) {
                 val result = if (downloadInfo.accessDenied) {
                     Log.d(LOGGING_TAG, "access denied for $game")
@@ -147,11 +150,16 @@ class UpdateChecker(private val context: Context) {
                         install.internalId,
                         UpdateCheckResult.ACCESS_DENIED
                     )
+                } else if (updateCheckDoc == null || downloadUrlInfo == null) {
+                    UpdateCheckResult(
+                        installationId = install.internalId,
+                        code = UpdateCheckResult.ERROR,
+                        errorReport = "Update check returned no download info for ${game.name}"
+                    )
                 } else {
-                    val (updateCheckDoc, downloadUrlInfo) = downloadInfo
                     updateChecker.checkUpdates(
                         game, install,
-                        updateCheckDoc!!, downloadUrlInfo!!
+                        updateCheckDoc, downloadUrlInfo
                     )
                 }
                 handleResult(game, install, result)

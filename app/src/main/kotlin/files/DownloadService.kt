@@ -75,10 +75,25 @@ class DownloadService : Service() {
 
     private fun startDownload(intent: Intent) {
         val downloadOrInstallId = intent.getLongExtra(EXTRA_DOWNLOAD_OR_INSTALL_ID, -1)
-        if (downloadOrInstallId == -1L || activeDownloads.containsKey(downloadOrInstallId))
+        if (downloadOrInstallId == -1L)
             return
 
         val fileName = intent.getStringExtra(EXTRA_FILE_NAME) ?: ""
+        if (activeDownloads.containsKey(downloadOrInstallId)) {
+            // Duplicate request for a download that is already running (e.g. retrying while
+            // it is still active). The service was started with startForegroundService(),
+            // so it must still post a foreground notification right away; otherwise Android
+            // stops the service after a few seconds for not calling startForeground().
+            val foregroundId = foregroundDownloadId ?: downloadOrInstallId.also {
+                foregroundDownloadId = it
+            }
+            ServiceCompat.startForeground(
+                this, foregroundId.toInt(), buildNotification(fileName),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+            return
+        }
+
         if (foregroundDownloadId == null) {
             foregroundDownloadId = downloadOrInstallId
             ServiceCompat.startForeground(

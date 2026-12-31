@@ -335,6 +335,109 @@ object Utils {
         return ColorUtils.calculateLuminance(bgColor) < 0.5
     }
 
+    // Pure-Kotlin color math so the accent-contrast helpers can be unit tested on the JVM
+    // without the Android framework stubs.
+
+    private fun linearChannel(channel: Int): Double {
+        val c = channel / 255.0
+        return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+
+    private fun relativeLuminance(@ColorInt color: Int): Double {
+        return 0.2126 * linearChannel((color shr 16) and 0xFF) +
+                0.7152 * linearChannel((color shr 8) and 0xFF) +
+                0.0722 * linearChannel(color and 0xFF)
+    }
+
+    /**
+     * WCAG contrast ratio between two opaque colors. Ranges from 1 (same color) to 21
+     * (black on white).
+     */
+    fun contrastRatio(@ColorInt color1: Int, @ColorInt color2: Int): Double {
+        val l1 = relativeLuminance(color1)
+        val l2 = relativeLuminance(color2)
+        val lighter = maxOf(l1, l2)
+        val darker = minOf(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    /** @return hue (0..360), saturation (0..1), value (0..1) */
+    private fun rgbToHsv(@ColorInt color: Int): FloatArray {
+        val r = ((color shr 16) and 0xFF) / 255f
+        val g = ((color shr 8) and 0xFF) / 255f
+        val b = (color and 0xFF) / 255f
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val delta = max - min
+        val h = when {
+            delta == 0f -> 0f
+            max == r -> 60f * (((g - b) / delta) % 6f)
+            max == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }
+        val s = if (max == 0f) 0f else delta / max
+        return floatArrayOf((h + 360f) % 360f, s, max)
+    }
+
+    private fun hsvToColor(h: Float, s: Float, v: Float): Int {
+        val c = v * s
+        val x = c * (1f - kotlin.math.abs(((h / 60f) % 2f) - 1f))
+        val m = v - c
+        val (r1, g1, b1) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        fun channel(value: Float) = ((value + m) * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (channel(r1) shl 16) or (channel(g1) shl 8) or channel(b1)
+    }
+
+    /**
+     * Makes sure an accent color stands out from the background it is drawn on. Game themes on
+     * itch.io sometimes pick a button color almost identical to the page background, which made
+     * the themed app controls (Browse tab, speed-dial button, loading bar) blend into the
+     * background. When [accent] has less than [minContrast] contrast against [background], this
+     * returns the complementary hue (the opposite color on the color wheel), adjusted in
+     * brightness until it is readable. Otherwise [accent] is returned unchanged.
+     */
+    fun readableAccentColor(
+        @ColorInt accent: Int,
+        @ColorInt background: Int,
+        minContrast: Double = 3.0
+    ): Int {
+        if (contrastRatio(accent, background) >= minContrast)
+            return accent
+
+        val hsv = rgbToHsv(accent)
+        val oppositeHue = (hsv[0] + 180f) % 360f
+        // Greys have no hue of their own; give the opposite color enough saturation to read.
+        val saturation = if (hsv[1] < 0.15f) 0.6f else hsv[1]
+
+        // Try brightness levels nearest to the original color first, then sweep all of them.
+        val values = (1..20).map { it / 20f }
+        var best = hsvToColor(oppositeHue, saturation, values.first())
+        var bestContrast = contrastRatio(best, background)
+        for (value in values.sortedBy { kotlin.math.abs(it - hsv[2]) }) {
+            val candidate = hsvToColor(oppositeHue, saturation, value)
+            val contrast = contrastRatio(candidate, background)
+            if (contrast >= minContrast)
+                return candidate
+            if (contrast > bestContrast) {
+                best = candidate
+                bestContrast = contrast
+            }
+        }
+        val white = 0xFFFFFFFF.toInt()
+        val black = 0xFF000000.toInt()
+        return if (contrastRatio(white, background) >= contrastRatio(black, background))
+            white
+        else
+            black
+    }
+
     // Converted from Java:
     // https://github.com/Aefyr/SAI/blob/55505d231b1390e824d1cc0c8f4fa35fd4677105/app/src/main/java/com/aefyr/sai/utils/Utils.java#L68
     @SuppressLint("PrivateApi")

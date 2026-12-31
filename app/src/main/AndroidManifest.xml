@@ -37,7 +37,6 @@
             android:largeHeap="true"
             android:networkSecurityConfig="@xml/network_security_config"
             android:roundIcon="@mipmap/ic_launcher_round"
-            android:manageSpaceActivity="garden.appl.mitch.ui.MainActivity$LibraryActivity"
             android:name="garden.appl.mitch.Mitch"
             android:supportsRtl="true"
             android:theme="@style/AppTheme"
@@ -71,6 +70,11 @@
 
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
         <activity

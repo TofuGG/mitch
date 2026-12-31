@@ -269,7 +269,7 @@ class SettingsFragment : PreferenceFragmentCompat(), CoroutineScope by MainScope
     private fun updatePrefExcludeTag(prefBrowseStartPage: String? = null) {
         val sharedPrefs = preferenceManager.sharedPreferences!!
 
-        val startPageExcludePreference = preferenceScreen.get<Preference>(PREF_START_PAGE_EXCLUDE)!!
+        val startPageExcludePreference = findPreference<Preference>(PREF_START_PAGE_EXCLUDE)!!
         startPageExcludePreference.summary = sharedPrefs.getString(
             PREF_START_PAGE_EXCLUDE_DISPLAY_STRING,
             getString(R.string.settings_exclude_tags_show_all)

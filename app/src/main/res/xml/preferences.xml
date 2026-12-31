@@ -19,12 +19,12 @@
                 android:summary="@string/settings_android_only_filter_desc"
                 android:title="@string/settings_android_only_filter" />
         <SwitchPreference
-                android:defaultValue="true"
+                android:defaultValue="false"
                 android:key="mitch.tag_exclusion_enabled"
                 android:summary="@string/settings_tag_exclusion_enabled_desc"
                 android:title="@string/settings_tag_exclusion_enabled" />
         <SwitchPreference
-                android:defaultValue="true"
+                android:defaultValue="false"
                 android:key="mitch.scroll_to_top_enabled"
                 android:summary="@string/settings_scroll_to_top_enabled_desc"
                 android:title="@string/settings_scroll_to_top_enabled" />
@@ -95,6 +95,13 @@
                 android:key="mitch.web_cache_update"
                 android:summary="%s"
                 android:title="@string/settings_web_cache_update" />
+        <ListPreference
+                android:defaultValue="internal"
+                android:entries="@array/pref_download_method_entries"
+                android:entryValues="@array/pref_download_method_values"
+                android:key="mitch.download_method"
+                android:summary="@string/settings_download_method_desc"
+                android:title="@string/settings_download_method" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/settings_category_ui">
         <ListPreference

@@ -22,3 +22,5 @@ AGENTS.md
 **/build/
 /captures/
 .externalNativeBuild
+/.omo/*
+/.opencode/*

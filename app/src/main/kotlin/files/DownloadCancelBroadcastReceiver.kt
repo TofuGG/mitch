@@ -35,6 +35,12 @@ class DownloadCancelBroadcastReceiver : BroadcastReceiver() {
         val downloadId = Utils.getLong(intent.extras!!, EXTRA_DOWNLOAD_ID)!!
         Log.d(LOGGING_TAG, "downloadId: $downloadId")
 
+        // Stop the running download itself, not only the installation row. Plain file
+        // downloads (blob/web-game files, direct links) have no row in the database, so
+        // without this the cancel action only hid the notification and the transfer
+        // kept running.
+        DownloadService.cancel(downloadId)
+
         val notificationManager =
             context.getSystemService(Activity.NOTIFICATION_SERVICE) as NotificationManager
         if (Utils.fitsInInt(downloadId))

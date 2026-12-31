@@ -1,5 +1,6 @@
 package garden.appl.mitch.client
 
+import android.content.Context
 import android.util.Log
 import tofu.gg.mitchy.BuildConfig
 import garden.appl.mitch.HEADER_UA
@@ -14,14 +15,16 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.nodes.Document
+import java.io.File
 import java.io.IOException
 
-class SingleUpdateChecker(val db: AppDatabase) {
+class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = null) {
     companion object {
         private const val LOGGING_TAG: String = "UpdateChecker"
 
         private const val MITCH_RELEASES_API =
             "https://api.github.com/repos/TofuGG/mitch/releases/latest"
+        private const val MITCH_RELEASE_CACHE_FILE = "mitch_latest_release.json"
     }
 
     data class DownloadInfo(
@@ -36,18 +39,12 @@ class SingleUpdateChecker(val db: AppDatabase) {
      */
     suspend fun checkMitchUpdate(install: Installation, game: Game): UpdateCheckResult {
         try {
-            val request = Request.Builder()
-                .url(MITCH_RELEASES_API)
-                .header(HEADER_UA, "Mitchy v${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
-            val body: String = withContext(Dispatchers.IO) {
-                Mitch.httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful)
-                        throw IOException("GitHub API returned ${response.code}")
-                    response.body?.string() ?: throw IOException("Empty response body")
-                }
-            }
+            val body = fetchLatestRelease()
+                ?: return UpdateCheckResult(
+                    install.internalId,
+                    UpdateCheckResult.ERROR,
+                    errorReport = "Could not fetch the latest GitHub release"
+                )
 
             val release = JSONObject(body)
             val tagName = release.getString("tag_name")
@@ -62,7 +59,15 @@ class SingleUpdateChecker(val db: AppDatabase) {
 
             // Compare against the real running version, not the DB record, which can be
             // stale or missing and would otherwise cause spurious update notifications.
-            if (Utils.isVersionNewer(tagName, BuildConfig.VERSION_NAME) != true) {
+            val isNewer = Utils.isVersionNewer(tagName, BuildConfig.VERSION_NAME)
+            if (isNewer == null) {
+                return UpdateCheckResult(
+                    install.internalId,
+                    UpdateCheckResult.ERROR,
+                    errorReport = "Could not compare version '$tagName' with ${BuildConfig.VERSION_NAME}"
+                )
+            }
+            if (!isNewer) {
                 return UpdateCheckResult(install.internalId, UpdateCheckResult.UP_TO_DATE)
             }
 
@@ -89,14 +94,68 @@ class SingleUpdateChecker(val db: AppDatabase) {
         }
     }
 
+    /**
+     * Fetches the latest GitHub release JSON. GitHub's unauthenticated API is rate-limited
+     * (HTTP 403/429, 60 requests per hour per IP), so a failed or rate-limited request falls
+     * back to the last successful response cached on disk. This keeps the self-update check
+     * working instead of failing every time the shared IP limit is hit or the network is down.
+     */
+    private suspend fun fetchLatestRelease(): String? = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(MITCH_RELEASES_API)
+            .header(HEADER_UA, "Mitchy v${BuildConfig.VERSION_NAME}")
+            .header("Accept", "application/vnd.github+json")
+            .get()
+            .build()
+        try {
+            Mitch.httpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string()
+                    if (!body.isNullOrBlank()) {
+                        saveCachedRelease(body)
+                        return@withContext body
+                    }
+                } else {
+                    Log.w(LOGGING_TAG, "GitHub API returned ${response.code}")
+                }
+            }
+        } catch (e: IOException) {
+            Log.w(LOGGING_TAG, "GitHub release request failed", e)
+        }
+        val cached = readCachedRelease()
+        if (cached != null)
+            Log.w(LOGGING_TAG, "Using cached GitHub release")
+        cached
+    }
+
+    private fun cacheFile(): File? = context?.let { File(it.cacheDir, MITCH_RELEASE_CACHE_FILE) }
+
+    private fun saveCachedRelease(body: String) {
+        try {
+            cacheFile()?.writeText(body)
+        } catch (e: Exception) {
+            Log.w(LOGGING_TAG, "Could not cache GitHub release", e)
+        }
+    }
+
+    private fun readCachedRelease(): String? {
+        val file = cacheFile() ?: return null
+        return try {
+            if (file.isFile) file.readText().takeIf { it.isNotBlank() } else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun getApkAssetUrl(release: JSONObject): String? {
-        val assets = release.getJSONArray("assets")
+        val assets = release.optJSONArray("assets") ?: return null
         var unsignedFallback: String? = null
         for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val name = asset.getString("name")
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name")
             if (!name.endsWith(".apk")) continue
-            val url = asset.getString("browser_download_url")
+            val url = asset.optString("browser_download_url")
+            if (url.isEmpty()) continue
             if (!name.contains("-unsigned")) return url
             if (unsignedFallback == null) unsignedFallback = url
         }
@@ -104,13 +163,14 @@ class SingleUpdateChecker(val db: AppDatabase) {
     }
 
     private fun getApkFileSize(release: JSONObject): String {
-        val assets = release.getJSONArray("assets")
+        val assets = release.optJSONArray("assets") ?: return Installation.MITCH_FILE_SIZE
         var fallbackSize: Long = -1
         for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val name = asset.getString("name")
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name")
             if (!name.endsWith(".apk")) continue
-            val size = asset.getLong("size")
+            val size = asset.optLong("size", -1)
+            if (size < 0) continue
             if (!name.contains("-unsigned")) return formatFileSize(size)
             if (fallbackSize < 0) fallbackSize = size
         }
