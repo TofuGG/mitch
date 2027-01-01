@@ -119,7 +119,7 @@ class ItchBrowseHandler(private val context: MitchActivity, private val scope: C
             tryStartDownload()
         }
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        prefs.edit(commit = true) {
+        prefs.edit {
             // Only adopt the site's light/dark theme when the app is actually visible;
             // a page that finishes loading in the background must not flip the app theme.
             // (mentioned in https://todo.sr.ht/~gardenapple/mitch/78)

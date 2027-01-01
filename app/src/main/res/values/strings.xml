@@ -66,6 +66,7 @@
     <string name="menu_game_devlog">Devlog</string>
     <string name="menu_game_rate">Rate or Review</string>
     <string name="menu_game_related">More games like this</string>
+    <string name="menu_game_follow">Follow</string>
     <string name="browser_open_in_browser">Open in browser</string>
     <string name="menu_game_gamejam">%1$s entry</string>
     <string name="menu_game_author">More from %1$s</string>
@@ -158,6 +159,10 @@
     <string name="bug_report_dialog_title">Something went wrong</string>
     <string name="library_games_search">Search</string>
     <string name="library_open_app_failed">This application could not be opened.</string>
+    <string name="library_item_not_installed">Not installed</string>
+    <string name="dialog_app_not_installed_title">App not installed</string>
+    <string name="dialog_app_not_installed">%1$s is no longer installed on this device. You can remove it from your library or open its store page.</string>
+    <string name="dialog_remove_from_library">Remove from library</string>
     <string name="settings_category_advanced">Advanced</string>
     <string name="settings_cancel_downloads">Reset all downloads</string>
     <string name="settings_cancel_downloads_title">Reset all current downloads?</string>
@@ -189,6 +194,8 @@
     <string name="settings_android_only_filter_desc">When browsing Android games, hide entries which are available only on other stores.</string>
     <string name="settings_tag_exclusion_enabled">Exclude tags in Browse</string>
     <string name="settings_tag_exclusion_enabled_desc">Adds a button to the Browse screen for hiding games with selected tags.</string>
+    <string name="settings_reload_button_enabled">Reload page button</string>
+    <string name="settings_reload_button_enabled_desc">Adds a Reload page button to the Browse 3-dot menu. Disabled by default.</string>
     <string name="settings_scroll_to_top_enabled">Scroll to top button</string>
     <string name="settings_scroll_to_top_enabled_desc">Adds a button to quickly scroll back to the top of the page in Browse.</string>
     <string name="settings_bottom_nav_always_visible">Keep navigation bar visible</string>
@@ -291,6 +298,14 @@
     <string name="settings_export_browser_data_desc">Saves cookies and web-game save data (localStorage/IndexedDB) to a zip file in the Downloads folder.</string>
     <string name="settings_import_browser_data">Import browser data</string>
     <string name="settings_import_browser_data_desc">Restores cookies and web-game save data from an exported zip file. The import is applied on the next app launch.</string>
+    <string name="settings_import_itch_cookie">Import itch.io cookie</string>
+    <string name="settings_import_itch_cookie_desc">Replaces the current itch.io login cookie after checking that it is valid.</string>
+    <string name="settings_import_itch_cookie_message">Paste the itch.io Cookie header from your browser (for example, itchio=...). The current cookie is replaced only if the new cookie is valid.</string>
+    <string name="settings_import_itch_cookie_hint">itchio=...</string>
+    <string name="settings_import_itch_cookie_button">Check and import</string>
+    <string name="settings_import_itch_cookie_valid">Valid itch.io cookie imported.</string>
+    <string name="settings_import_itch_cookie_invalid">Invalid itch.io cookie or no connection. The current cookie was not changed.</string>
+    <string name="settings_import_itch_cookie_empty">Paste an itch.io cookie first.</string>
     <string name="settings_browser_data_exported">Browser data exported as %1$s</string>
     <string name="settings_browser_data_export_failed">Could not export browser data</string>
     <string name="settings_browser_data_import_scheduled">Browser data will be imported on the next app launch</string>

@@ -257,8 +257,13 @@ object GameDownloader {
                 val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(intent)
-                true
+                if (intent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(intent)
+                    true
+                } else {
+                    Log.w(LOGGING_TAG, "No app can handle external download URL, using internal downloader")
+                    false
+                }
             } catch (e: Exception) {
                 // No app can open the link: fall back to the built-in downloader instead
                 // of crashing the update/download request.

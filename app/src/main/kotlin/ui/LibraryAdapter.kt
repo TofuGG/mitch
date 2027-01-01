@@ -97,20 +97,26 @@ class LibraryAdapter internal constructor(
         //Required for marquee animation
         holder.authorOrSubtitle.isSelected = true
 
-        if (type == GameRepository.Type.Pending) {
+        val missingInstalledApp = isMissingInstalledApp(gameInstall)
+
+        if (type == GameRepository.Type.Pending || missingInstalledApp) {
             holder.progressBarLayout.visibility = View.VISIBLE
 
-            holder.progressBarLabel.text = when (gameInstalls[position].status) {
-                Installation.STATUS_READY_TO_INSTALL ->
+            holder.progressBarLabel.text = when {
+                missingInstalledApp ->
+                    context.resources.getString(R.string.library_item_not_installed)
+                gameInstalls[position].status == Installation.STATUS_READY_TO_INSTALL ->
                     context.resources.getString(R.string.library_item_ready_to_install)
-                Installation.STATUS_DOWNLOADING ->
+                gameInstalls[position].status == Installation.STATUS_DOWNLOADING ->
                     context.resources.getString(R.string.library_item_downloading)
-                Installation.STATUS_INSTALLING ->
+                gameInstalls[position].status == Installation.STATUS_INSTALLING ->
                     context.resources.getString(R.string.library_item_installing)
-                Installation.STATUS_FAILURE ->
+                gameInstalls[position].status == Installation.STATUS_FAILURE ->
                     context.resources.getString(R.string.library_item_install_failed)
                 else -> ""
             }
+        } else {
+            holder.progressBarLayout.visibility = View.GONE
         }
 
         holder.overflowMenuButton.setOnClickListener { view -> onCardOverflowClick(view, position) }
@@ -148,6 +154,35 @@ class LibraryAdapter internal constructor(
         }
     }
     
+    private fun isMissingInstalledApp(gameInstall: GameInstallation): Boolean {
+        return type == GameRepository.Type.Installed &&
+            !gameInstall.packageName.isNullOrEmpty() &&
+            !Utils.isPackageInstalled(gameInstall.packageName, context.packageManager)
+    }
+
+    private fun removeInstallFromLibrary(gameInstall: GameInstallation, removedToast: Boolean = true) {
+        mainActivityScope.launch(Dispatchers.Main) {
+            Installations.deleteFinishedInstall(context, gameInstall.uploadId)
+            if (removedToast) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.popup_game_removed, gameInstall.uploadName),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun openStorePage(gameInstall: GameInstallation) {
+        if (activity is MainActivity) {
+            activity.browseUrl(gameInstall.game.storeUrl)
+        } else {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(gameInstall.game.storeUrl),
+                context, MainActivity::class.java)
+            context.startActivity(intent)
+        }
+    }
+
     private fun onCardClick(view: View) {
         val position = list.getChildLayoutPosition(view)
         val gameInstall = gameInstalls[position]
@@ -158,13 +193,7 @@ class LibraryAdapter internal constructor(
                 setMessage(context.getString(
                     R.string.dialog_install_failed_message, gameInstall.uploadName))
                 setPositiveButton(R.string.game_go_to_store) { _, _ ->
-                    if (activity is MainActivity) {
-                        activity.browseUrl(gameInstall.game.storeUrl)
-                    } else {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(gameInstall.game.storeUrl),
-                            context, MainActivity::class.java)
-                        context.startActivity(intent)
-                    }
+                    openStorePage(gameInstall)
                 }
                 setNegativeButton(R.string.dialog_no) { _, _ -> /* NO-OP */ }
                 setCancelable(true)
@@ -228,12 +257,40 @@ class LibraryAdapter internal constructor(
             intent.putExtra(GameActivity.EXTRA_LAUNCHED_FROM_INSTALL, true)
             context.startActivity(intent)
         } else if (gameInstall.packageName != null) {
+            if (isMissingInstalledApp(gameInstall)) {
+                AlertDialog.Builder(context).apply {
+                    setTitle(R.string.dialog_app_not_installed_title)
+                    setMessage(context.getString(R.string.dialog_app_not_installed, gameInstall.game.name))
+                    setPositiveButton(R.string.dialog_remove_from_library) { _, _ ->
+                        removeInstallFromLibrary(gameInstall)
+                    }
+                    setNeutralButton(R.string.game_go_to_store) { _, _ ->
+                        openStorePage(gameInstall)
+                    }
+                    setNegativeButton(R.string.dialog_cancel, null)
+                    setCancelable(true)
+                    show()
+                }
+                return
+            }
+
             val launchIntent = context.packageManager.getLaunchIntentForPackage(gameInstall.packageName)
             if (launchIntent != null) {
                 context.startActivity(launchIntent)
             } else {
-                Toast.makeText(context, R.string.library_open_app_failed, Toast.LENGTH_LONG)
-                    .show()
+                AlertDialog.Builder(context).apply {
+                    setTitle(R.string.dialog_app_not_installed_title)
+                    setMessage(context.getString(R.string.dialog_app_not_installed, gameInstall.game.name))
+                    setPositiveButton(R.string.dialog_remove_from_library) { _, _ ->
+                        removeInstallFromLibrary(gameInstall)
+                    }
+                    setNeutralButton(R.string.game_go_to_store) { _, _ ->
+                        openStorePage(gameInstall)
+                    }
+                    setNegativeButton(R.string.dialog_cancel, null)
+                    setCancelable(true)
+                    show()
+                }
             }
         } else if (gameInstall.externalFileUri != null) {
             Log.d(LOGGING_TAG, "External URI: ${gameInstall.externalFileUri}")
@@ -259,21 +316,7 @@ class LibraryAdapter internal constructor(
                         fileName, gameInstall.uploadName))
 
                     setPositiveButton(R.string.dialog_remove) { _, _ ->
-                        runBlocking(Dispatchers.IO) {
-                            val db = AppDatabase.getDatabase(context)
-                            db.installDao.deleteFinishedInstallation(gameInstall.uploadId)
-                        }
-
-                        view.post {
-                            Toast.makeText(
-                                context,
-                                context.getString(
-                                    R.string.popup_game_removed,
-                                    gameInstall.uploadName
-                                ),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                        removeInstallFromLibrary(gameInstall)
                     }
 
                     setNegativeButton(R.string.dialog_cancel) { _, _ ->
@@ -307,18 +350,22 @@ class LibraryAdapter internal constructor(
         val popupMenu = MenuBuilder(context).apply {
             MenuInflater(context).inflate(R.menu.game_actions, this)
 
-            if (type != GameRepository.Type.Installed)
+            val missingInstalledApp = isMissingInstalledApp(gameInstall)
+
+            if (type != GameRepository.Type.Installed || missingInstalledApp)
                 removeItem(R.id.app_info)
             if (!(type == GameRepository.Type.Downloads && gameInstall.externalFileUri == null))
                 removeItem(R.id.move_to_downloads)
             if (type != GameRepository.Type.WebCached)
                 removeItem(R.id.web_install_launcher_shortcut)
             if (!((type == GameRepository.Type.Downloads && gameInstall.externalFileUri == null) ||
-                        type == GameRepository.Type.Installed ||
+                        (type == GameRepository.Type.Installed && !missingInstalledApp) ||
                         type == GameRepository.Type.WebCached))
                 removeItem(R.id.delete)
             if (!(type == GameRepository.Type.Downloads && gameInstall.externalFileUri != null))
                 removeItem(R.id.remove)
+            if (!(type == GameRepository.Type.Installed && missingInstalledApp))
+                removeItem(R.id.remove_from_library)
             // "Cancel" also removes a failed download/install from the list; without it a
             // failed game in the Pending tab has an empty overflow menu.
             if (type != GameRepository.Type.Pending)
@@ -529,17 +576,7 @@ class LibraryAdapter internal constructor(
                     setMessage(context.getString(R.string.dialog_game_remove, fileName))
 
                     setPositiveButton(R.string.dialog_remove) { _, _ ->
-                        mainActivityScope.launch(Dispatchers.Main) {
-                            Installations.deleteFinishedInstall(context, gameInstall.uploadId)
-                            Toast.makeText(
-                                context,
-                                context.getString(
-                                    R.string.popup_game_removed,
-                                    gameInstall.uploadName
-                                ),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                        removeInstallFromLibrary(gameInstall)
                     }
 
                     setNegativeButton(R.string.dialog_cancel) { _, _ ->
@@ -549,6 +586,19 @@ class LibraryAdapter internal constructor(
                     create()
                 }
                 dialog.show()
+                return true
+            }
+            R.id.remove_from_library -> {
+                AlertDialog.Builder(context).apply {
+                    setTitle(R.string.dialog_app_not_installed_title)
+                    setMessage(context.getString(R.string.dialog_app_not_installed, gameInstall.game.name))
+                    setPositiveButton(R.string.dialog_remove_from_library) { _, _ ->
+                        removeInstallFromLibrary(gameInstall)
+                    }
+                    setNegativeButton(R.string.dialog_cancel, null)
+                    setCancelable(true)
+                    show()
+                }
                 return true
             }
             R.id.cancel -> {

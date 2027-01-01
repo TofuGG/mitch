@@ -46,16 +46,11 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
     private var lastBackPressTime = 0L
     private val DOUBLE_BACK_EXIT_MS = 2000L
 
-    // Uptime millis of the last auto-hide/show flip; used to debounce flips caused by
-    // noisy scroll deltas (see BOTTOM_NAV_TOGGLE_COOLDOWN).
-    private var lastNavToggleTime = 0L
-
-    // Set while [updateContentBottomInset] is changing the fragment container's bottom margin.
-    // The margin change triggers an asynchronous layout pass; the WebView/ScrollView inside
-    // re-layouts and fires onScrollChangeListener with a scroll delta that can cross the
-    // auto-hide threshold in the opposite direction, creating an oscillation (hide → show →
-    // hide). The flag suppresses those layout-induced scroll events until the layout settles.
-    private var suppressScrollFromLayoutChange = false
+    // Uptime millis until which auto-hide/show changes are ignored. This debounces noisy
+    // scroll deltas, the animation, and the layout pass caused by changing the content inset.
+    // The layout pass can fire onScrollChangeListener with a delta in the opposite direction,
+    // which would otherwise cause a hide → show → hide oscillation.
+    private var bottomNavTransitionUntil = 0L
 
     lateinit var binding: ActivityMainBinding
         private set
@@ -76,11 +71,10 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
         // the space it vacates.
         private const val BOTTOM_NAV_ANIM_DURATION = 200L
 
-        // Minimum time between auto-hide/show flips triggered by scrolling. Must exceed the
-        // animation duration so the slide completes before a new flip can start; also covers
-        // Chromium's asynchronous layout pass — when the margin changes, the WebView re-layouts
-        // and may fire a clamped-scroll event 100-200 ms later, which would otherwise trigger
-        // the opposite toggle and create an oscillation (hide → show → hide).
+        // Minimum time between auto-hide/show flips. Must exceed the animation duration so the
+        // slide completes before a new flip can start; also covers Chromium's asynchronous
+        // layout pass after the content inset changes, which can fire a clamped-scroll event
+        // 100-200 ms later.
         private const val BOTTOM_NAV_TOGGLE_COOLDOWN = 350L
 
         const val BROWSE_FRAGMENT_TAG: String = "browse"
@@ -388,6 +382,15 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
     }
 
     /**
+     * True while the bottom bar auto-hide animation/layout change is still settling. Resize
+     * callbacks from the WebView during that time are caused by the inset change, not by a
+     * real viewport change, so they should not trigger a full UI update.
+     */
+    fun isBottomNavTransitionActive(): Boolean {
+        return SystemClock.uptimeMillis() < bottomNavTransitionUntil
+    }
+
+    /**
      * Scroll-aware auto-hide for the bottom navigation bar. Each tab's scrollable reports its
      * vertical scroll delta here (positive = scrolling down). The bar slides out while scrolling
      * down and slides back in while scrolling up. Never fights the Browse game-page logic, which
@@ -397,9 +400,7 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
         val nav = binding.bottomNavigationView
         if (nav.visibility != View.VISIBLE)
             return
-        if (suppressScrollFromLayoutChange)
-            return
-        if (SystemClock.uptimeMillis() - lastNavToggleTime < BOTTOM_NAV_TOGGLE_COOLDOWN)
+        if (isBottomNavTransitionActive())
             return
         if (dy > BOTTOM_NAV_AUTO_HIDE_THRESHOLD)
             setBottomNavHidden(true)
@@ -420,10 +421,8 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
     private fun setBottomNavHidden(hidden: Boolean) {
         if (bottomNavHidden == hidden)
             return
-        if (suppressScrollFromLayoutChange && !hidden)
-            return
         bottomNavHidden = hidden
-        lastNavToggleTime = SystemClock.uptimeMillis()
+        bottomNavTransitionUntil = SystemClock.uptimeMillis() + BOTTOM_NAV_TOGGLE_COOLDOWN
 
         // Only the bar itself animates (a cheap translation, GPU-only). The content is already
         // full-height underneath it, so we just drop the reserved bottom margin; no layout
@@ -446,15 +445,9 @@ class MainActivity : MitchActivity(), CoroutineScope by MainScope() {
                 .start()
         }
 
-        // Suppress scroll events caused by the margin change: the layout pass fires the
-        // WebView/ScrollView's onScrollChangeListener with a delta that can cross the
-        // auto-hide threshold in the opposite direction, creating an oscillation. The flag
-        // is cleared after two frames (~32 ms) once the layout has settled.
-        suppressScrollFromLayoutChange = true
+        // The content inset change below can make the WebView/ScrollView report a scroll
+        // delta in the opposite direction; bottomNavTransitionUntil suppresses it.
         updateContentBottomInset()
-        binding.fragmentContainer.postDelayed({
-            suppressScrollFromLayoutChange = false
-        }, BOTTOM_NAV_TOGGLE_COOLDOWN)
     }
 
     /**

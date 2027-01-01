@@ -41,6 +41,13 @@
         <item name="android:textStyle">bold</item>
     </style>
 
+    <style name="AppTheme.PopupMenu" parent="ThemeOverlay.AppCompat.DayNight">
+        <item name="android:colorBackground">@color/colorBackgroundMain</item>
+        <item name="android:textColor">@color/colorForeground</item>
+        <item name="android:textColorPrimary">@color/colorForeground</item>
+        <item name="android:textColorSecondary">@color/colorForegroundSecondary</item>
+    </style>
+
     <style name="AppTheme.TitleTextStyle.ActionBar" parent="TextAppearance.AppCompat">
         <item name="android:textStyle">bold</item>
     </style>

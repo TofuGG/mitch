@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
+import garden.appl.mitch.HEADER_UA
 import garden.appl.mitch.ItchWebsiteUtils
 import garden.appl.mitch.Mitch
 import tofu.gg.mitchy.R
@@ -23,6 +24,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.io.IOException
+import java.net.URL
 import java.util.Collections
 
 object ItchWebsiteParser {
@@ -51,7 +53,8 @@ object ItchWebsiteParser {
 
     data class PaymentInfo(
         val messageHtml: String,
-        val isPaymentOptional: Boolean
+        val isPaymentOptional: Boolean,
+        val isFullyDiscounted: Boolean = false
     )
 
     private const val LOGGING_TAG = "ItchWebsiteParser"
@@ -285,7 +288,10 @@ object ItchWebsiteParser {
         } ?: true
         val html = message.html().lines().joinToString(separator = " ")
         Log.d(LOGGING_TAG, "Modified: $html")
-        return PaymentInfo(html, isPaymentOptional)
+        // A 100% off sale on a paid game can be claimed to the user's library.
+        val isFullyDiscounted = doc.selectFirst(".buy_message .sale_rate")
+            ?.text()?.contains("100") == true
+        return PaymentInfo(html, isPaymentOptional, isFullyDiscounted)
     }
 
     /**
@@ -310,6 +316,75 @@ object ItchWebsiteParser {
 
         //The game is free but accepts donations and hasn't been paid for
         return null
+    }
+
+    /**
+     * Claims a game that is on a 100%-off sale, following itch.io's claim sequence:
+     * 1. POST <storeUrl>/download_url, the same request as "No thanks, just take me to
+     *    the downloads".
+     * 2. Open the returned download page and submit its claim form ("Claim game" /
+     *    "Claim tool") when the claim box is there and the user is logged in.
+     * @return the download page URL to open, or null when no download URL was returned.
+     */
+    suspend fun claimFullyDiscountedGame(
+        storeUrl: String,
+        storePageDoc: Document,
+        userAgent: String?
+    ): String? = withContext(Dispatchers.IO) {
+        val csrfToken = storePageDoc.selectFirst("meta[name=csrf_token]")?.attr("value")
+        val downloadUri = storeUrl.toUri().buildUpon()
+            .appendPath("download_url")
+            .build()
+        val form = FormBody.Builder().run {
+            if (!csrfToken.isNullOrBlank())
+                add("csrf_token", csrfToken)
+            build()
+        }
+        val request = Request.Builder().run {
+            url(downloadUri.toString())
+            post(form)
+            userAgent?.let { header(HEADER_UA, it) }
+            build()
+        }
+        val downloadUrl = Mitch.httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful)
+                throw IOException("Unexpected code $response")
+            response.body.string()
+        }
+
+        val resultJson = JSONObject(downloadUrl)
+        if (!resultJson.has("url"))
+            return@withContext null
+        val downloadPageUrl = resultJson.getString("url")
+
+        val downloadDoc = ItchWebsiteUtils.fetchAndParse(downloadPageUrl, userAgent)
+        val claimBox = downloadDoc.selectFirst(".claim_to_download_box")
+        val claimForm = claimBox?.selectFirst("form")
+        val claimButtonText = claimForm?.selectFirst("button, input[type=submit]")?.text()
+            ?: claimForm?.selectFirst("button")?.text() ?: ""
+        // Logged-out users get a "Create account to claim" button; the claim form only
+        // works when the WebView has an itch.io session cookie.
+        if (claimForm != null && !claimButtonText.contains("Create account", ignoreCase = true)) {
+            val claimAction = claimForm.attr("action")
+            if (claimAction.isNotBlank()) {
+                val claimBody = FormBody.Builder()
+                for (input in claimForm.select("input")) {
+                    val name = input.attr("name")
+                    if (name.isNotEmpty())
+                        claimBody.add(name, input.attr("value"))
+                }
+                val claimRequest = Request.Builder().run {
+                    url(URL(URL(downloadPageUrl), claimAction).toExternalForm())
+                    post(claimBody.build())
+                    userAgent?.let { header(HEADER_UA, it) }
+                    build()
+                }
+                Mitch.httpClient.newCall(claimRequest).execute().use { response ->
+                    Log.d(LOGGING_TAG, "Claim response: ${response.code} ${response.request.url}")
+                }
+            }
+        }
+        downloadPageUrl
     }
 
     /**

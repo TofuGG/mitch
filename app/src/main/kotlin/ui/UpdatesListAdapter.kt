@@ -115,17 +115,24 @@ class UpdatesListAdapter internal constructor(
                 updateCheckResult.newSize,
                 updateCheckResult.newUploadName
             )
-            binding.updateCheckUploadInfo2.visibility = View.VISIBLE
-            binding.updateCheckUploadInfo2.text =
-                if (availableUpdate.currentVersion == null) {
-                    updateCheckResult.newTimestamp
-                } else {
-                    context.getString(
-                        R.string.updates_version_change,
-                        availableUpdate.currentVersion,
-                        updateCheckResult.newVersionString
-                    )
-                }
+            val versionChangeText = if (availableUpdate.currentVersion == null) {
+                updateCheckResult.newTimestamp
+            } else if (updateCheckResult.newVersionString != null) {
+                context.getString(
+                    R.string.updates_version_change,
+                    availableUpdate.currentVersion,
+                    updateCheckResult.newVersionString
+                )
+            } else {
+                // Never show "current version → null" when the source has no version tag.
+                updateCheckResult.newTimestamp
+            }
+            if (versionChangeText != null) {
+                binding.updateCheckUploadInfo2.visibility = View.VISIBLE
+                binding.updateCheckUploadInfo2.text = versionChangeText
+            } else {
+                binding.updateCheckUploadInfo2.visibility = View.INVISIBLE
+            }
         } else if (updateCheckResult.code == UpdateCheckResult.UPDATE_AVAILABLE) {
             binding.updateCheckUploadInfo.text = context.getString(R.string.updates_multiple)
             binding.updateCheckUploadInfo2.visibility = View.INVISIBLE

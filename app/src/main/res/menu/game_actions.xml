@@ -17,6 +17,10 @@
             android:icon="@drawable/ic_baseline_add_to_home_screen_24"
             android:title="@string/game_web_install_launcher_shortcut" />
     <item
+            android:id="@+id/remove_from_library"
+            android:icon="@drawable/ic_baseline_remove_circle_outline_24"
+            android:title="@string/dialog_remove_from_library" />
+    <item
             android:id="@+id/delete"
             android:icon="@drawable/ic_baseline_delete_24"
             android:title="@string/game_download_delete" />

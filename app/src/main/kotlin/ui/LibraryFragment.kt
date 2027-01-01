@@ -26,11 +26,18 @@ class LibraryFragment : Fragment() {
     /** This property is only valid between onCreateView and
      *  onDestroyView. */
     private val binding get() = _binding!!
+    private val adapters = mutableListOf<LibraryAdapter>()
 
     companion object {
         //2x of 315x250
         const val THUMBNAIL_WIDTH = 630
         const val THUMBNAIL_HEIGHT = 500
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Rebind so installed-app rows re-check actual package state on load/refresh.
+        adapters.forEach { it.notifyDataSetChanged() }
     }
 
     override fun onCreateView(
@@ -141,6 +148,7 @@ class LibraryFragment : Fragment() {
         onObserve: (List<GameInstallation>) -> Unit
     ) {
         val adapter = LibraryAdapter(requireActivity() as MitchActivity, list, type)
+        adapters.add(adapter)
         list.adapter = adapter
         list.layoutManager =
             LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
@@ -182,7 +190,7 @@ class LibraryFragment : Fragment() {
 
     override fun onDestroyView() {
         super.onDestroyView()
-
+        adapters.clear()
         _binding = null
     }
 

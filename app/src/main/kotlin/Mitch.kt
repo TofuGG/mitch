@@ -120,6 +120,7 @@ const val PREF_UPDATE_CHECK_ENABLED = "mitch.update_check_enabled"
 const val PREF_UPDATE_TRACKING_ENABLED = "mitch.per_game_update_tracking"
 const val PREF_TAG_EXCLUSION_ENABLED = "mitch.tag_exclusion_enabled"
 const val PREF_SCROLL_TO_TOP_ENABLED = "mitch.scroll_to_top_enabled"
+const val PREF_RELOAD_BUTTON_ENABLED = "mitch.reload_button_enabled"
 const val PREF_BOTTOM_NAV_ALWAYS_VISIBLE = "mitch.bottom_nav_always_visible"
 
 const val PREF_DEBUG_WEB_GAMES_IN_BROWSE_TAB = "mitch.debug.web_games_in_browse"
@@ -130,6 +131,7 @@ const val PREF_DESKTOP_MODE = "mitch.browse_desktop_mode"
 
 // Feature toggles. Defaults are on so existing behaviour is preserved unless the user opts out.
 const val PREF_SEARCH_ENABLED = "mitch.search_enabled"
+const val PREF_SEARCH_BANNER_DISMISSED = "mitch.search_banner_dismissed"
 const val PREF_GENRE_EXCLUSION_ENABLED = "mitch.genre_exclusion_enabled"
 const val PREF_TEXT_GAME_FILL = "mitch.text_game_fill"
 
@@ -149,6 +151,7 @@ object PrefWebGameOrientation {
 // happens before any WebView is created (see WebViewDataBackup).
 const val PREF_BROWSER_DATA_EXPORT = "mitch.export_browser_data"
 const val PREF_BROWSER_DATA_IMPORT = "mitch.import_browser_data"
+const val PREF_IMPORT_ITCH_COOKIE = "mitch.import_itch_cookie"
 const val PREF_PENDING_BROWSER_DATA_IMPORT = "mitch.pending_browser_data_import"
 
 
@@ -487,25 +490,56 @@ class Mitch : Application() {
         initAcra {
             buildConfigClass = BuildConfig::class.java
             reportFormat = StringFormat.KEY_VALUE_LIST
+            // Include enough device/app state to diagnose issues without asking for follow-ups.
             reportContent = listOf(
+                ReportField.USER_CRASH_DATE,
+                ReportField.USER_APP_START_DATE,
+                ReportField.APP_VERSION_NAME,
+                ReportField.APP_VERSION_CODE,
+                ReportField.PACKAGE_NAME,
                 ReportField.ANDROID_VERSION,
+                ReportField.PHONE_MODEL,
+                ReportField.BRAND,
+                ReportField.PRODUCT,
+                ReportField.BUILD,
                 ReportField.BUILD_CONFIG,
+                ReportField.CRASH_CONFIGURATION,
+                ReportField.AVAILABLE_MEM_SIZE,
                 ReportField.STACK_TRACE,
                 ReportField.LOGCAT,
                 ReportField.SHARED_PREFERENCES
             )
-            excludeMatchingSharedPreferencesKeys = listOf(".*(racial|justice|palestine|ukraine|trans_texas).*")
+            logcatArguments = listOf("-t", "300", "-v", "threadtime")
+            // Never include session/auth material or other sensitive values in reports.
+            excludeMatchingSharedPreferencesKeys = listOf(
+                ".*(racial|justice|palestine|ukraine|trans_texas).*",
+                ".*cookie.*",
+                ".*token.*",
+                ".*session.*",
+                ".*password.*",
+                ".*secret.*",
+                ".*auth.*",
+                ".*credential.*"
+            )
 
             mailSender {
                 mailTo = "tofu.techzone@gmail.com"
-                subject = "[Insert Mitch bug here]"
+                subject = "Mitchy bug report (${BuildConfig.VERSION_NAME})"
                 //Email body is English only, this is intentional
                 body = """
-                    > Please describe what you were doing when you got the error.
-                    
-                    > Thank you for your help!
+                    Please describe what you were doing when the problem happened:
+                    - 
+
+                    Expected result:
+                    - 
+
+                    Actual result:
+                    - 
+
+                    Diagnostics attached (crash reason/stack trace, recent logs, app/device metadata).
+                    Sensitive tokens/cookies are excluded from shared preferences.
                 """.trimIndent()
-                reportFileName = "error-report-and-logs.txt"
+                reportFileName = "mitchy-error-report.txt"
             }
 
             dialog {

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -61,7 +62,9 @@ import garden.appl.mitch.PREF_DEBUG_WEB_GAMES_IN_BROWSE_TAB
 import garden.appl.mitch.PREF_DESKTOP_MODE
 import garden.appl.mitch.PREF_GENRE_EXCLUSION_ENABLED
 import garden.appl.mitch.PREF_SCROLL_TO_TOP_ENABLED
+import garden.appl.mitch.PREF_RELOAD_BUTTON_ENABLED
 import garden.appl.mitch.PREF_SEARCH_ENABLED
+import garden.appl.mitch.PREF_SEARCH_BANNER_DISMISSED
 import garden.appl.mitch.PREF_TAG_EXCLUSION_ENABLED
 import garden.appl.mitch.PREF_UPDATE_TRACKING_ENABLED
 import garden.appl.mitch.PREF_WARN_WRONG_OS
@@ -132,6 +135,35 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
     private var scrollRestoring = false
 
     private val savedScrollPositions = HashMap<String, Int>()
+
+    private var desktopModePrefs: SharedPreferences? = null
+    private var desktopModePrefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    // The document the bottom navigation bar was last reset for. updateUI() also runs on
+    // WebView resize callbacks (for example when the bar auto-hides and changes the content
+    // inset), so the bar must only be reset when the page itself changed, not on every resize.
+    private var lastNavResetDoc: Document? = null
+
+    // Coalesces WebView resize callbacks (for example when the auto-hiding bottom bar changes
+    // the WebView height) so the full page UI update runs once instead of on every resize.
+    private val resizeUpdateRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (_binding == null)
+                return
+            if (scrollRestoring) {
+                webView.postDelayed(this, 300)
+                return
+            }
+            val mainActivity = activity as? MainActivity
+            if (mainActivity?.isBottomNavTransitionActive() == true) {
+                // Do not drop the resize: run the update after the bottom bar settles.
+                webView.postDelayed(this, 350)
+                return
+            }
+            if (!pageLoading)
+                updateUI()
+        }
+    }
 
     val isWebFullscreen: Boolean
         get() = chromeClient.customViewCallback != null
@@ -224,6 +256,16 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             webView.addJavascriptInterface(MitchJavaScriptInterface(this), "mitchCustomJS")
 
         applyDesktopModeUserAgent()
+
+        val desktopModeSharedPrefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
+        desktopModePrefs = desktopModeSharedPrefs
+        val desktopModePrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == PREF_DESKTOP_MODE) {
+                applyDesktopModePreference()
+            }
+        }
+        desktopModeSharedPrefs.registerOnSharedPreferenceChangeListener(desktopModePrefListener)
+        this.desktopModePrefListener = desktopModePrefListener
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             Log.d(LOGGING_TAG, "Requesting download...")
@@ -625,6 +667,13 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
     override fun onDestroyView() {
         super.onDestroyView()
 
+        if (this::webView.isInitialized)
+            webView.removeCallbacks(resizeUpdateRunnable)
+        desktopModePrefListener?.let { listener ->
+            desktopModePrefs?.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+        desktopModePrefListener = null
+        desktopModePrefs = null
         _binding = null
     }
 
@@ -778,11 +827,16 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
                     }
 
                     val buttonLabel = Utils.spannedFromHtml(info.paymentInfo.messageHtml)
+                    val isFullyDiscounted = info.paymentInfo.isFullyDiscounted
                     val onButtonClick = View.OnClickListener {
-                        val purchaseUri = Uri.parse(info.game!!.storeUrl)
-                            .buildUpon()
-                            .appendPath("purchase")
-                        goToPurchasePage(doc, info, purchaseUri.toString())
+                        if (isFullyDiscounted) {
+                            claimFullyDiscountedGame(doc, info)
+                        } else {
+                            val purchaseUri = Uri.parse(info.game!!.storeUrl)
+                                .buildUpon()
+                                .appendPath("purchase")
+                            goToPurchasePage(doc, info, purchaseUri.toString())
+                        }
                     }
                     actions.add(Triple(buttonText, buttonLabel, onButtonClick))
                 }
@@ -877,7 +931,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             appBar.menu.clear()
             MenuCompat.setGroupDividerEnabled(appBar.menu, true)
             addAppBarActionsFromHtml(appBar, doc)
-            addDefaultAppBarActions(appBar)
+            addDefaultAppBarActions(appBar, onGamePage = true)
             supportAppBar.show()
         } else if (doc?.let { ItchWebsiteUtils.isUserPage(it) } == true) {
             val appBarTitle =
@@ -885,7 +939,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             supportAppBar.title = Utils.spannedFromHtml(appBarTitle)
 
             appBar.menu.clear()
-            addDefaultAppBarActions(appBar)
+            addDefaultAppBarActions(appBar, onGamePage = false)
             supportAppBar.show()
 
             bottomGameBar.visibility = View.GONE
@@ -897,7 +951,7 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             supportAppBar.title = Utils.spannedFromHtml(appBarTitle)
 
             appBar.menu.clear()
-            addDefaultAppBarActions(appBar)
+            addDefaultAppBarActions(appBar, onGamePage = false)
             supportAppBar.show()
 
             bottomGameBar.visibility = View.GONE
@@ -911,7 +965,10 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
 
         // Any page change can leave the nav auto-hidden from a previous page; bring it back so
         // the content sits above the nav/game bar again instead of a stale hidden state.
-        mainActivity.resetBottomNav()
+        if (doc !== lastNavResetDoc) {
+            lastNavResetDoc = doc
+            mainActivity.resetBottomNav()
+        }
 
         // Colors adapt to game theme
 
@@ -1012,12 +1069,15 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
 
     private fun setupSpeedDialActions(speedDial: SpeedDialView) {
         speedDial.clearActionItems()
-        speedDial.addActionItem(SpeedDialActionItem.Builder(R.id.browser_reload, R.drawable.ic_baseline_refresh_24)
-            .setLabel(R.string.browser_reload)
-            .create()
-        )
         val prefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
-        if (prefs.getBoolean(PREF_SEARCH_ENABLED, true)) {
+        if (prefs.getBoolean(PREF_RELOAD_BUTTON_ENABLED, false)) {
+            speedDial.addActionItem(SpeedDialActionItem.Builder(R.id.browser_reload, R.drawable.ic_baseline_refresh_24)
+                .setLabel(R.string.browser_reload)
+                .create()
+            )
+        }
+        val isGamePage = currentDocIsGamePage()
+        if (prefs.getBoolean(PREF_SEARCH_ENABLED, true) && !isGamePage) {
             speedDial.addActionItem(SpeedDialActionItem.Builder(R.id.browser_search, R.drawable.ic_baseline_search_24)
                 .setLabel(R.string.browser_search)
                 .create()
@@ -1038,6 +1098,12 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             .setLabel(R.string.browser_share)
             .create()
         )
+    }
+
+    private fun currentDocIsGamePage(): Boolean {
+        val doc = currentDoc ?: return false
+        return ItchWebsiteUtils.isStorePage(doc) || ItchWebsiteUtils.isDownloadPage(doc) ||
+            ItchWebsiteUtils.isPurchasePage(doc) || ItchWebsiteUtils.isDevlogPage(doc)
     }
 
     private fun updateFiltersAndAction(speedDial: SpeedDialView) {
@@ -1085,6 +1151,43 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             speedDial.removeActionItemById(R.id.browser_filter_exclude_tags)
         }
         speedDial.show()
+    }
+
+    /**
+     * Claims a 100%-discounted game to the user's itch.io account, then reloads the store
+     * page so its button changes from Purchase to Install/Download. If the claim can not be
+     * prepared (for example, the game is not free anymore), falls back to the purchase page.
+     */
+    private fun claimFullyDiscountedGame(doc: Document, info: ItchBrowseHandler.Info) {
+        val mainActivity = activity as? MainActivity ?: return
+        val game = info.game ?: return
+        val storeUrl = game.storeUrl
+        lifecycleScope.launch {
+            val downloadPageUrl = try {
+                ItchWebsiteParser.claimFullyDiscountedGame(
+                    storeUrl,
+                    doc,
+                    webView.settings.userAgentString
+                )
+            } catch (e: Exception) {
+                Log.e(LOGGING_TAG, "Could not claim discounted game", e)
+                null
+            }
+            if (!isAdded)
+                return@launch
+            if (downloadPageUrl != null) {
+                // Reload the store page so it shows the claimed game's Install/Download button.
+                if (webView.url == storeUrl)
+                    webView.reload()
+                else
+                    mainActivity.browseUrl(storeUrl)
+            } else {
+                val purchaseUri = Uri.parse(storeUrl)
+                    .buildUpon()
+                    .appendPath("purchase")
+                goToPurchasePage(doc, info, purchaseUri.toString())
+            }
+        }
     }
 
     /**
@@ -1147,71 +1250,78 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
     private fun addAppBarActionsFromHtml(appBar: Toolbar, doc: Document) {
         appBar.menu.clear()
 
-        addSubscriptionAction(appBar, doc)
+        val currentUrl = webView.url ?: ""
+        val gameInfo = runCatching { ItchWebsiteParser.getGameInfoForStorePage(doc, currentUrl) }.getOrNull()
+        val gameUrl = gameInfo?.storeUrl ?: currentUrl
+        val navbarItems = doc.getElementById("user_tools")?.children()
 
-        val navbarItems = doc.getElementById("user_tools")?.children() ?: return
+        var creatorUrl: String? = null
+        var creatorName: String? = null
+        var followUrl: String? = null
+        var collectionUrl: String? = null
+        var rateUrl: String? = null
+        var relatedUrl: String? = null
 
-        while (navbarItems.isNotEmpty()) {
-            val item = navbarItems.last()!!
-            navbarItems.removeAt(navbarItems.size - 1)
+        navbarItems?.forEach { item ->
+            val url = item.children().firstOrNull()?.attr("href") ?: return@forEach
+            when {
+                item.getElementsByClass("related_games_btn").isNotEmpty() -> relatedUrl = url
+                item.getElementsByClass("rate_game_btn").isNotEmpty() -> rateUrl = url
+                item.getElementsByClass("add_to_collection_btn").isNotEmpty() -> collectionUrl = url
+                item.getElementsByClass("follow_user_btn").isNotEmpty() -> followUrl = url
+                item.getElementsByClass("view_more").isNotEmpty() -> {
+                    creatorUrl = url
+                    creatorName = item.getElementsByClass("mobile_label").firstOrNull()?.text()?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
 
-            val url = item.children().firstOrNull()?.attr("href") ?: continue
+        if (creatorName.isNullOrEmpty()) {
+            creatorName = gameInfo?.author
+        }
+        // Fallbacks when #user_tools is missing/incomplete (mobile layout varies)
+        if (collectionUrl == null && gameUrl.isNotEmpty()) {
+            collectionUrl = "https://itch.io/login?intent=add_to_collection&return_to=" + Uri.encode(gameUrl)
+        }
+        if (rateUrl == null && gameUrl.isNotEmpty()) {
+            rateUrl = gameUrl.substringBefore('?').trimEnd('/') + "/rate?source=game"
+        }
+        if (relatedUrl == null) {
+            val gameId = ItchWebsiteUtils.getGameId(doc) ?: gameInfo?.gameId
+            val slug = gameUrl.substringBefore('?').trimEnd('/').substringAfterLast('/')
+            if (gameId != null && slug.isNotEmpty()) {
+                relatedUrl = "https://itch.io/games-like/$gameId/$slug"
+            }
+        }
 
-            if (item.getElementsByClass("related_games_btn").isNotEmpty()) {
-                appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 7, 7, R.string.menu_game_related)
-                    .setOnMenuItemClickListener {
-                        loadUrl(url)
-                        true
-                    }
-            } else if (item.getElementsByClass("rate_game_btn").isNotEmpty()) {
-                appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 6, 6, R.string.menu_game_rate)
-                    .setOnMenuItemClickListener {
-                        loadUrl(url)
-                        true
-                    }
-                    .setIcon(R.drawable.ic_baseline_rate_review_24)
-                    .setShowAsActionFlags(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-            } else if (item.hasClass("devlog_link")) {
-                appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 5, 5, R.string.menu_game_devlog)
-                    .setOnMenuItemClickListener {
-                        loadUrl(url)
-                        true
-                    }
-            } else if (item.getElementsByClass("add_to_collection_btn").isNotEmpty()) {
-                appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 4, 4, R.string.menu_game_collection)
-                    .setOnMenuItemClickListener {
-                        loadUrl(url)
-                        true
-                    }
-            } else if (item.getElementsByClass("view_more").isNotEmpty()) {
-                // Cannot rely on ItchWebsiteParser, because its method requires the current URL,
-                // and while loading another page, url changes prematurely
-                // (leading to crashes...)
-                val authorName =
-                    item.getElementsByClass("mobile_label").firstOrNull()?.text() ?: ""
+        val creatorLabel = if (!creatorName.isNullOrEmpty())
+            resources.getString(R.string.menu_game_author, creatorName)
+        else
+            resources.getString(R.string.menu_game_author_generic)
 
-                val menuItemName =
-                    if (item.getElementsByClass("full_label")
-                            .firstOrNull()?.text()?.contains(authorName) == true)
-                        resources.getString(R.string.menu_game_author, authorName)
-                    else
-                        resources.getString(R.string.menu_game_author_generic)
-
-                appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 3, 3, menuItemName)
-                    .setOnMenuItemClickListener {
-                        loadUrl(url)
-                        true
-                    }
-            } else if (item.hasClass("jam_entry")) {
-                val menuItemName = item.children().firstOrNull()?.text() ?: continue
-
-                appBar.menu.add(APP_BAR_ACTIONS_GAME_JAM, 0, 0, menuItemName)
-                    .setOnMenuItemClickListener {
-                        loadUrl(url)
-                        true
-                    }
-//                    .setIcon(R.drawable.ic_baseline_emoji_events_24)
-//                    .setShowAsActionFlags(MenuItem.SHOW_AS_ACTION_NEVER)
+        creatorUrl?.let { url ->
+            appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 3, 3, creatorLabel).setOnMenuItemClickListener {
+                loadUrl(url); true
+            }
+        }
+        followUrl?.let { url ->
+            appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 2, 2, R.string.menu_game_follow).setOnMenuItemClickListener {
+                loadUrl(url); true
+            }
+        }
+        collectionUrl?.let { url ->
+            appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 4, 4, R.string.menu_game_collection).setOnMenuItemClickListener {
+                loadUrl(url); true
+            }
+        }
+        rateUrl?.let { url ->
+            appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 6, 6, R.string.menu_game_rate).setOnMenuItemClickListener {
+                loadUrl(url); true
+            }
+        }
+        relatedUrl?.let { url ->
+            appBar.menu.add(APP_BAR_ACTIONS_FROM_HTML, 7, 7, R.string.menu_game_related).setOnMenuItemClickListener {
+                loadUrl(url); true
             }
         }
     }
@@ -1342,30 +1452,33 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
      *
      * @param appBar the application's top toolbar
      */
-    private fun addDefaultAppBarActions(appBar: Toolbar) {
-        appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 10, 10, R.string.nav_website_view).setOnMenuItemClickListener {
-            loadStartPageAndResetHistory()
-            true
-        }
-        appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 11, 11, R.string.nav_installed).setOnMenuItemClickListener {
-            (activity as MainActivity).setActiveFragment(MainActivity.LIBRARY_FRAGMENT_TAG)
-            true
-        }
-        appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 12, 12, R.string.nav_updates).setOnMenuItemClickListener {
-            (activity as MainActivity).setActiveFragment(MainActivity.UPDATES_FRAGMENT_TAG)
-            true
-        }
-        appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 13, 13, R.string.nav_settings).setOnMenuItemClickListener {
-            (activity as MainActivity).setActiveFragment(MainActivity.SETTINGS_FRAGMENT_TAG)
-            true
-        }
-        // Search by game name; also available from the speed dial, but many users never find it.
-        // (mentioned in https://itch.io/t/6524479/searching-a-specific-game-in-mitch)
-        if (PreferenceManager.getDefaultSharedPreferences(requireContext())
-                .getBoolean(PREF_SEARCH_ENABLED, true)) {
-            appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 14, 14, R.string.browser_search).setOnMenuItemClickListener {
-                showSearchDialog()
+    private fun addDefaultAppBarActions(appBar: Toolbar, onGamePage: Boolean = currentDocIsGamePage()) {
+        // On game pages keep the overflow minimal and game-focused.
+        if (!onGamePage) {
+            appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 10, 10, R.string.nav_website_view).setOnMenuItemClickListener {
+                loadStartPageAndResetHistory()
                 true
+            }
+            appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 11, 11, R.string.nav_installed).setOnMenuItemClickListener {
+                (activity as MainActivity).setActiveFragment(MainActivity.LIBRARY_FRAGMENT_TAG)
+                true
+            }
+            appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 12, 12, R.string.nav_updates).setOnMenuItemClickListener {
+                (activity as MainActivity).setActiveFragment(MainActivity.UPDATES_FRAGMENT_TAG)
+                true
+            }
+            appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 13, 13, R.string.nav_settings).setOnMenuItemClickListener {
+                (activity as MainActivity).setActiveFragment(MainActivity.SETTINGS_FRAGMENT_TAG)
+                true
+            }
+            // Search by game name; also available from the speed dial, but many users never find it.
+            // (mentioned in https://itch.io/t/6524479/searching-a-specific-game-in-mitch)
+            if (PreferenceManager.getDefaultSharedPreferences(requireContext())
+                    .getBoolean(PREF_SEARCH_ENABLED, true)) {
+                appBar.menu.add(APP_BAR_ACTIONS_DEFAULT, 14, 14, R.string.browser_search).setOnMenuItemClickListener {
+                    showSearchDialog()
+                    true
+                }
             }
         }
         // Toggle desktop rendering of the current page.
@@ -1389,15 +1502,15 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             WebSettings.getDefaultUserAgent(requireContext())
     }
 
+    private fun applyDesktopModePreference() {
+        applyDesktopModeUserAgent()
+        webView.reload()
+    }
+
     private fun toggleDesktopMode() {
         val prefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
         val enabled = !prefs.getBoolean(PREF_DESKTOP_MODE, false)
         prefs.edit().putBoolean(PREF_DESKTOP_MODE, enabled).apply()
-        webView.settings.userAgentString = if (enabled)
-            DESKTOP_USER_AGENT
-        else
-            WebSettings.getDefaultUserAgent(requireContext())
-        webView.reload()
         Utils.logDebug(LOGGING_TAG, "Desktop mode: $enabled")
     }
 
@@ -1448,9 +1561,11 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
         webView.post {
             webView.evaluateJavascript("""
                 {
-                    let navbar = document.getElementById("user_tools")
-                    if (navbar)
-                        navbar.style.visibility = "$cssVisibility"
+                    if (!${cloudflareChallengeCheckJs()}) {
+                        let navbar = document.getElementById("user_tools")
+                        if (navbar)
+                            navbar.style.visibility = "$cssVisibility"
+                    }
                 }
                 """, callback
             )
@@ -1474,20 +1589,26 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
         webView.post {
             webView.evaluateJavascript("""
                 (function() {
+                    if (${cloudflareChallengeCheckJs()})
+                        return;
                     const excludeFilter = $excludeString
                     const gameGrid = document.querySelector(".browse_game_grid")
-                    if (!gameGrid)
-                        return
+                    if (gameGrid) {
+                        for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
+                            const genre = gameCell.querySelector(".game_genre")
+                            const genreText = genre ? genre.textContent.trim() : ""
+                            const excluded = genreText && excludeFilter.includes(genreText)
 
-                    for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
-                        const genre = gameCell.querySelector(".game_genre")
-
-                        if (genre && excludeFilter.includes(genre.textContent)) {
-                            gameCell.setAttribute("style", "display: none")
-                            gameCell.setAttribute("data-mitch-excluded-genre", "true")
-                        } else if (gameCell.hasAttribute("data-mitch-excluded-genre")) {
-                            gameCell.removeAttribute("style")
-                            gameCell.removeAttribute("data-mitch-excluded-genre")
+                            if (excluded) {
+                                gameCell.style.display = "none"
+                                gameCell.setAttribute("data-mitch-excluded-genre", "true")
+                            } else if (gameCell.hasAttribute("data-mitch-excluded-genre")) {
+                                gameCell.style.removeProperty("display")
+                                if (!gameCell.getAttribute("style")) {
+                                    gameCell.removeAttribute("style")
+                                }
+                                gameCell.removeAttribute("data-mitch-excluded-genre")
+                            }
                         }
                     }
                 })()
@@ -1512,27 +1633,31 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
         webView.post {
             webView.evaluateJavascript("""
                 (function() {
+                    if (${cloudflareChallengeCheckJs()})
+                        return;
                     const excludeFilter = $excludeString
                     const gameGrid = document.querySelector(".browse_game_grid")
-                    if (!gameGrid)
-                        return
-
-                    for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
-                        const tagLinks = gameCell.querySelectorAll(".game_tags a, a[data-tag]")
-                        let excluded = false
-                        for (const tagLink of tagLinks) {
-                            if (excludeFilter.includes(tagLink.textContent.trim())) {
-                                excluded = true
-                                break
+                    if (gameGrid) {
+                        for (const gameCell of gameGrid.getElementsByClassName("game_cell")) {
+                            const tagLinks = gameCell.querySelectorAll(".game_tags a, a[data-tag]")
+                            let excluded = false
+                            for (const tagLink of tagLinks) {
+                                if (excludeFilter.includes(tagLink.textContent.trim())) {
+                                    excluded = true
+                                    break
+                                }
                             }
-                        }
 
-                        if (excluded) {
-                            gameCell.setAttribute("style", "display: none")
-                            gameCell.setAttribute("data-mitch-excluded-tag", "true")
-                        } else if (gameCell.hasAttribute("data-mitch-excluded-tag")) {
-                            gameCell.removeAttribute("style")
-                            gameCell.removeAttribute("data-mitch-excluded-tag")
+                            if (excluded) {
+                                gameCell.style.display = "none"
+                                gameCell.setAttribute("data-mitch-excluded-tag", "true")
+                            } else if (gameCell.hasAttribute("data-mitch-excluded-tag")) {
+                                gameCell.style.removeProperty("display")
+                                if (!gameCell.getAttribute("style")) {
+                                    gameCell.removeAttribute("style")
+                                }
+                                gameCell.removeAttribute("data-mitch-excluded-tag")
+                            }
                         }
                     }
                 })()
@@ -1571,6 +1696,16 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
         }
 
         @JavascriptInterface
+        fun onSearchBannerDismissed(nonce: String) {
+            if (!verifyNonce(nonce)) return
+            val context = fragment.context ?: return
+            PreferenceManager.getDefaultSharedPreferences(context)
+                .edit()
+                .putBoolean(PREF_SEARCH_BANNER_DISMISSED, true)
+                .apply()
+        }
+
+        @JavascriptInterface
         fun onHtmlLoaded(html: String, url: String, userAgent: String, nonce: String) {
             if (!verifyNonce(nonce)) return
             Log.d(LOGGING_TAG, "loaded UA: $userAgent")
@@ -1597,7 +1732,9 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
         @JavascriptInterface
         fun onResize() {
             fragment.activity?.runOnUiThread {
-                fragment.updateUI()
+                if (fragment.pageLoading) return@runOnUiThread
+                fragment.webView.removeCallbacks(fragment.resizeUpdateRunnable)
+                fragment.webView.postDelayed(fragment.resizeUpdateRunnable, 200)
             }
         }
     }
@@ -1619,6 +1756,39 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
     }
 
     /**
+     * JS expression that is true when the current page is a Cloudflare bot check. The page must
+     * be left untouched in that case (no styles, classes, hidden elements or scripts injected),
+     * otherwise the check cannot finish.
+     */
+    private fun cloudflareChallengeCheckJs(): String = """
+        (function() {
+            try {
+                var title = (document.title || "").toLowerCase();
+                if (title.indexOf("just a moment") !== -1
+                    || title.indexOf("attention required") !== -1
+                    || title.indexOf("checking your browser") !== -1)
+                    return true;
+                if (document.getElementById("challenge-running")
+                    || document.getElementById("challenge-form")
+                    || document.getElementById("cf-challenge-running"))
+                    return true;
+                if (document.querySelector(".cf-turnstile, iframe[src*='challenges.cloudflare.com']"))
+                    return true;
+                if (window._cf_chl_opt)
+                    return true;
+                var scripts = document.querySelectorAll("script[src]");
+                for (var i = 0; i < scripts.length; i++) {
+                    var src = scripts[i].src || "";
+                    if (src.indexOf("/cdn-cgi/challenge-platform/") !== -1
+                        || src.indexOf("challenges.cloudflare.com") !== -1)
+                        return true;
+                }
+            } catch (e) {}
+            return false;
+        })()
+    """.trimIndent()
+
+    /**
      * JS that pins the browse page's theme to the app's effective dark mode by toggling itch.io's
      * own `dark_theme` body class ("Use a dark theme where available"). Custom-themed pages
      * (game/profile/jam) keep their own colors when dark, mirroring
@@ -1627,6 +1797,8 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
      */
     private fun darkThemeInjectionJs(active: Boolean): String = """
         (function() {
+            if (${cloudflareChallengeCheckJs()})
+                return;
             var body = document.body;
             if (!body)
                 return;
@@ -1639,6 +1811,38 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             } else {
                 body.classList.remove("dark_theme");
             }
+        })();
+    """
+
+    /**
+     * JS that adds a dismiss button to the "Explore games ..." banner on Browse pages and
+     * hides the banner when it was dismissed before. The dismissed state is persisted in
+     * preferences so the banner never comes back on any page.
+     */
+    private fun searchDescriptionInjectionJs(dismissed: Boolean): String = """
+        (function() {
+            var style = document.createElement("style");
+            style.textContent = ".search_description{position:relative!important;padding-right:40px!important}.search_description .mitch-dismiss-banner{position:absolute;top:50%;right:4px;transform:translateY(-50%);width:32px;height:32px;padding:0;border:0;border-radius:50%;background:transparent;color:inherit;font-size:22px;line-height:32px;text-align:center;cursor:pointer;opacity:0.7}.search_description .mitch-dismiss-banner:active{opacity:1}";
+            document.head.appendChild(style);
+            var banner = document.querySelector(".search_description");
+            if (!banner)
+                return;
+            if ($dismissed) {
+                banner.style.display = "none";
+                return;
+            }
+            var button = document.createElement("button");
+            button.type = "button";
+            button.className = "mitch-dismiss-banner";
+            button.setAttribute("aria-label", "Dismiss");
+            button.innerHTML = "&times;";
+            button.addEventListener("click", function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                banner.style.display = "none";
+                mitchCustomJS.onSearchBannerDismissed("${webViewJSNonce}");
+            });
+            banner.appendChild(button);
         })();
     """
 
@@ -1682,9 +1886,13 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
             else
                 ".purchase_banner, .header_buy_row, .buy_row, .donate_btn, .embed_wrapper, .load_iframe_btn"
             val darkThemeActive = isAppDarkMode()
+            val bannerDismissed = prefs.getBoolean(PREF_SEARCH_BANNER_DISMISSED, false)
             view.evaluateJavascript("""
                 document.addEventListener("DOMContentLoaded", (event) => {
+                    if (${cloudflareChallengeCheckJs()})
+                        return;
                     ${darkThemeInjectionJs(darkThemeActive)}
+                    ${searchDescriptionInjectionJs(bannerDismissed)}
                     // tell Android that the document is ready
                     mitchCustomJS.onHtmlLoaded("<html>" + document.getElementsByTagName("html")[0].innerHTML + "</html>",
                                                window.location.href, 
@@ -1716,6 +1924,11 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
                     let galleryStyle = document.createElement("style");
                     galleryStyle.textContent = ".responsive .view_game_page .screenshot_list{white-space:normal!important;overflow:visible!important;display:block!important;text-align:center!important;font-size:inherit!important;margin:0!important}.responsive .view_game_page .screenshot_list img{display:block!important;max-width:100%!important;height:auto!important;margin:0 auto 10px!important}";
                     document.head.appendChild(galleryStyle);
+
+                    // Keep the Browse tag chips in one horizontally swipeable row.
+                    let tagRowStyle = document.createElement("style");
+                    tagRowStyle.textContent = ".browse_related_tags_widget{flex-wrap:nowrap!important;overflow-x:auto!important;overflow-y:hidden!important;-webkit-overflow-scrolling:touch!important;scrollbar-width:none!important}.browse_related_tags_widget::-webkit-scrollbar{display:none!important}.browse_related_tags_widget>*{flex:0 0 auto!important}.browse_related_tags_widget .tag_segmented_btn:nth-child(n+8){display:flex!important}";
+                    document.head.appendChild(tagRowStyle);
                         
                     // stop highlighting download links for non-Android OSs
                     const uploads = document.querySelectorAll(".uploads .upload")
@@ -1747,6 +1960,8 @@ class BrowseFragment : Fragment(), CoroutineScope by MainScope() {
                 if (androidOnlyFilter) {
                     browseFragment.webView.evaluateJavascript("""
                         document.addEventListener("DOMContentLoaded", (event) => {
+                            if (${cloudflareChallengeCheckJs()})
+                                return;
                             // Android-only filter
                             let elements = document.getElementsByClassName("game_cell");
                             for (var element of elements) {

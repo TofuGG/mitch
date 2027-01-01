@@ -695,7 +695,7 @@ class GameActivity : MitchActivity(), CoroutineScope by MainScope() {
 
         webView.onPause()
         CookieManager.getInstance().flush()
-        runBlocking {
+        launch(Dispatchers.IO) {
             Mitch.webGameCache.flush()
         }
     }

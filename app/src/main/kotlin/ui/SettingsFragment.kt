@@ -20,9 +20,11 @@ import androidx.preference.get
 import com.mikepenz.aboutlibraries.LibsBuilder
 import tofu.gg.mitchy.BuildConfig
 import garden.appl.mitch.Mitch
+import garden.appl.mitch.SessionCookieStore
 import garden.appl.mitch.PREF_BROWSER_DATA_EXPORT
 import garden.appl.mitch.PREF_BROWSER_DATA_IMPORT
 import garden.appl.mitch.PREF_BROWSE_START_PAGE
+import garden.appl.mitch.PREF_IMPORT_ITCH_COOKIE
 import garden.appl.mitch.PREF_DEBUG_WEB_GAMES_IN_BROWSE_TAB
 import garden.appl.mitch.PREF_PENDING_BROWSER_DATA_IMPORT
 import garden.appl.mitch.PREF_START_PAGE_EXCLUDE
@@ -43,7 +45,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -99,28 +100,31 @@ class SettingsFragment : PreferenceFragmentCompat(), CoroutineScope by MainScope
 
     override fun onPreferenceTreeClick(preference: Preference): Boolean {
         if (preference.key == "cancel_all_downloads") {
+            // Capture the application context before the dialog closes: the background job may
+            // finish after the fragment is detached, and requireContext() would then throw.
+            val appContext = requireContext().applicationContext
             val dialog = AlertDialog.Builder(requireContext()).run {
                 setTitle(R.string.settings_cancel_downloads_title)
                 setMessage(R.string.settings_cancel_downloads_message)
                 setIcon(R.drawable.ic_baseline_warning_24)
 
                 setPositiveButton(R.string.dialog_yes) { _, _ ->
-                    runBlocking(Dispatchers.IO) {
-                        val db = AppDatabase.getDatabase(requireContext())
+                    launch(Dispatchers.IO) {
+                        val db = AppDatabase.getDatabase(appContext)
 
                         val readyToInstall = ArrayList<Installation>()
                         for (install in db.installDao.getAllKnownInstallationsSync()) {
                             if (install.status == Installation.STATUS_INSTALLING ||
                                 install.status == Installation.STATUS_READY_TO_INSTALL) {
 
-                                Installations.cancelPending(context, install)
+                                Installations.cancelPending(appContext, install)
                             }
                         }
                         db.installDao.delete(readyToInstall)
 
-                        Downloader.cancelAll(context)
+                        Downloader.cancelAll(appContext)
 
-                        DatabaseCleanup(requireContext()).cleanAppDatabase(db)
+                        DatabaseCleanup(appContext).cleanAppDatabase(db)
                     }
                 }
                 setNegativeButton(R.string.dialog_no) { _, _ -> /* No-op */ }
@@ -234,6 +238,44 @@ class SettingsFragment : PreferenceFragmentCompat(), CoroutineScope by MainScope
                 "application/octet-stream",
                 "application/x-zip-compressed"
             ))
+            return true
+        } else if (preference.key == PREF_IMPORT_ITCH_COOKIE) {
+            val appContext = requireContext().applicationContext
+            val view = layoutInflater.inflate(R.layout.dialog_cookie_import, null)
+            val input = view.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.input)
+            val dialog = AlertDialog.Builder(requireContext()).run {
+                setTitle(R.string.settings_import_itch_cookie)
+                setMessage(R.string.settings_import_itch_cookie_message)
+                setView(view)
+                setPositiveButton(R.string.settings_import_itch_cookie_button) { _, _ ->
+                    val cookie = SessionCookieStore.normalizeItchCookie(
+                        input.text?.toString().orEmpty()
+                    )
+                    if (cookie == null) {
+                        Toast.makeText(appContext,
+                            R.string.settings_import_itch_cookie_empty,
+                            Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
+                    launch(Dispatchers.IO) {
+                        val valid = SessionCookieStore.isItchCookieValid(cookie)
+                        if (valid) {
+                            withContext(Dispatchers.Main) {
+                                SessionCookieStore.importItchCookie(appContext, cookie)
+                            }
+                        }
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext,
+                                if (valid) R.string.settings_import_itch_cookie_valid
+                                else R.string.settings_import_itch_cookie_invalid,
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                setNegativeButton(R.string.dialog_cancel, null)
+                create()
+            }
+            dialog.show()
             return true
         } else if (preference.key == "mitch.about_libraries") {
             LibsBuilder()

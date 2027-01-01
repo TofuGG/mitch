@@ -13,6 +13,7 @@ import garden.appl.mitch.database.installation.Installation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 import java.io.File
@@ -23,6 +24,8 @@ class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = n
         private const val LOGGING_TAG: String = "UpdateChecker"
 
         private const val MITCH_RELEASES_API =
+            "https://api.github.com/repos/TofuGG/mitch/releases?per_page=100"
+        private const val MITCH_LATEST_RELEASE_API =
             "https://api.github.com/repos/TofuGG/mitch/releases/latest"
         private const val MITCH_RELEASE_CACHE_FILE = "mitch_latest_release.json"
     }
@@ -39,14 +42,13 @@ class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = n
      */
     suspend fun checkMitchUpdate(install: Installation, game: Game): UpdateCheckResult {
         try {
-            val body = fetchLatestRelease()
+            val release = fetchLatestRelease()
                 ?: return UpdateCheckResult(
                     install.internalId,
                     UpdateCheckResult.ERROR,
                     errorReport = "Could not fetch the latest GitHub release"
                 )
 
-            val release = JSONObject(body)
             val tagName = release.getString("tag_name")
             val releaseName = release.optString("name", tagName)
             val apkUrl = getApkAssetUrl(release)
@@ -95,14 +97,37 @@ class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = n
     }
 
     /**
-     * Fetches the latest GitHub release JSON. GitHub's unauthenticated API is rate-limited
-     * (HTTP 403/429, 60 requests per hour per IP), so a failed or rate-limited request falls
-     * back to the last successful response cached on disk. This keeps the self-update check
-     * working instead of failing every time the shared IP limit is hit or the network is down.
+     * Fetches the latest GitHub release for Mitchy using the same method as ObtainX:
+     * read the repository releases list (100 per page), ignore drafts and pre-releases,
+     * pick the newest stable release that has an APK asset, and fall back to the
+     * /releases/latest endpoint when the list has no usable release.
+     *
+     * GitHub's unauthenticated API is rate-limited (HTTP 403/429, 60 requests per hour
+     * per IP), so a failed or rate-limited list request falls back to the last successful
+     * response cached on disk. This keeps the self-update check working instead of
+     * failing every time the shared IP limit is hit or the network is down.
      */
-    private suspend fun fetchLatestRelease(): String? = withContext(Dispatchers.IO) {
+    private suspend fun fetchLatestRelease(): JSONObject? = withContext(Dispatchers.IO) {
+        val listBody = fetchBody(MITCH_RELEASES_API)
+        if (listBody != null) {
+            saveCachedRelease(listBody)
+            selectRelease(listBody)?.let { return@withContext it }
+        } else {
+            val cached = readCachedRelease()
+            if (cached != null) {
+                Log.w(LOGGING_TAG, "Using cached GitHub releases")
+                selectRelease(cached)?.let { return@withContext it }
+            }
+        }
+
+        // Same fallback as ObtainX: the list had no published stable release with an APK.
+        val latestBody = fetchBody(MITCH_LATEST_RELEASE_API) ?: return@withContext null
+        selectRelease(latestBody)?.also { saveCachedRelease(latestBody) }
+    }
+
+    private fun fetchBody(url: String): String? {
         val request = Request.Builder()
-            .url(MITCH_RELEASES_API)
+            .url(url)
             .header(HEADER_UA, "Mitchy v${BuildConfig.VERSION_NAME}")
             .header("Accept", "application/vnd.github+json")
             .get()
@@ -110,22 +135,47 @@ class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = n
         try {
             Mitch.httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
-                    val body = response.body?.string()
-                    if (!body.isNullOrBlank()) {
-                        saveCachedRelease(body)
-                        return@withContext body
-                    }
+                    val body = response.body.string()
+                    if (body.isNotBlank()) return body
                 } else {
-                    Log.w(LOGGING_TAG, "GitHub API returned ${response.code}")
+                    Log.w(LOGGING_TAG, "GitHub API returned ${response.code} for $url")
                 }
             }
         } catch (e: IOException) {
             Log.w(LOGGING_TAG, "GitHub release request failed", e)
         }
-        val cached = readCachedRelease()
-        if (cached != null)
-            Log.w(LOGGING_TAG, "Using cached GitHub release")
-        cached
+        return null
+    }
+
+    /**
+     * Parses a GitHub releases list (or a single release object, as returned by
+     * /releases/latest or an old cache), drops drafts and pre-releases, sorts by publish
+     * date newest first, and returns the first release that contains an APK asset.
+     */
+    private fun selectRelease(body: String): JSONObject? {
+        val releases = try {
+            val trimmed = body.trim()
+            if (trimmed.startsWith("[")) {
+                val array = JSONArray(trimmed)
+                (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+            } else {
+                listOf(JSONObject(trimmed))
+            }
+        } catch (e: Exception) {
+            Log.w(LOGGING_TAG, "Could not parse GitHub releases", e)
+            return null
+        }
+        return releases
+            .filter {
+                it.optString("tag_name").isNotBlank() &&
+                    !it.optBoolean("draft") &&
+                    !it.optBoolean("prerelease")
+            }
+            .sortedWith(
+                compareByDescending<JSONObject> { it.optString("published_at") }
+                    .thenByDescending { it.optString("created_at") }
+            )
+            .firstOrNull { getApkAssetUrl(it) != null }
     }
 
     private fun cacheFile(): File? = context?.let { File(it.cacheDir, MITCH_RELEASE_CACHE_FILE) }
@@ -303,7 +353,7 @@ class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = n
             if (install.uploadId == currentInstall.uploadId) {
                 logD(game, "Found same uploadId")
                     
-                if (currentInstall.version != null) {
+                if (currentInstall.version != null && install.version != null) {
                     logD(game, "Checking version tags...")
 
                     if (currentInstall.version == install.version) {
@@ -337,10 +387,15 @@ class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = n
                         }
                     }
                 } else {
-                    logD(game, "Current install is not a butler upload")
-
-                    if (install.version != null) {
-                        logD(game, "Install became a butler upload? Weird but okay")
+                    // itch.io sometimes stops showing a version tag for the same uploadId
+                    // (or an old install has no tag). A missing tag is not a new version,
+                    // and the same uploadId alone is not an update. Only treat it as an
+                    // update when the upload timestamp clearly changed (e.g. a butler rebuild).
+                    logD(game, "Version tag missing on current or fetched upload; comparing timestamps")
+                    val newTimestamp = install.uploadTimestamp
+                    val oldTimestamp = currentInstall.uploadTimestamp
+                    if (newTimestamp != null && oldTimestamp != null && newTimestamp != oldTimestamp) {
+                        logD(game, "Upload timestamp changed!")
 
                         return UpdateCheckResult(
                             currentInstall.internalId,
@@ -348,7 +403,7 @@ class SingleUpdateChecker(val db: AppDatabase, private val context: Context? = n
                             availableUpdateInstall = install
                         )
                     } else {
-                        logD(game, "Nothing changed")
+                        logD(game, "Version tag missing and timestamp did not change")
 
                         return UpdateCheckResult(currentInstall.internalId, UpdateCheckResult.UP_TO_DATE)
                     }

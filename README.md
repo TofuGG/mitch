@@ -19,6 +19,14 @@ Mitchy is an open-source Android app for browsing and installing games from itch
   * Tapping Browse on a profile page returns to the start page and resets the back stack
   * Choose the built-in downloader or an external app for downloads
   * Theme colors stay readable on game and profile pages, even when a page picks a button color close to its background
+  * Bottom navigation bar auto-hides while scrolling and can be kept visible
+  * App does not modify pages while a Cloudflare bot check is showing
+  * Import an itch.io cookie from Settings
+  * Optional Reload page button for the Browse 3-dot menu
+  * Remove a game from the library from its page menu
+  * Follow a game from its page menu
+  * Export browser data (cookies and web-game saves) to a zip file in the Downloads folder
+  * Import browser data (cookies and web-game saves) from an exported zip
 
 The app is still in development, some features are planned but not yet implemented.
 
